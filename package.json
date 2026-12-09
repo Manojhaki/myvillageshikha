@@ -5,6 +5,7 @@
   "type": "module",
   "description": "The cardboard world of My Village Shikha, ready for GitHub Pages.",
   "scripts": {
+    "build": "npm run check && node scripts/build-site.mjs",
     "dev": "node server.mjs",
     "start": "node server.mjs",
     "check": "node scripts/check-site.mjs && node scripts/test-spiral-input.mjs && node scripts/test-scenery-scroll.mjs && node scripts/test-site-loader.mjs && node scripts/test-night-mode.mjs",
