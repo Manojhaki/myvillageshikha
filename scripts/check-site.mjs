@@ -32,6 +32,8 @@ function extract(text, extension) {
   if (extension === '.js' || extension === '.mjs') {
     for (const match of text.matchAll(/\b(?:import|export)\s+(?:[\s\S]*?\sfrom\s*)?(['"])([^'"]+)\1/g)) found.push(match[2]);
     for (const match of text.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g)) found.push(match[2]);
+    // The game loads its chapter maps and field sketches on demand.
+    for (const match of text.matchAll(/(['"])(\.\/art\/[^'"]+\.(?:webp|png))\1/g)) found.push(match[2]);
   }
   return found;
 }

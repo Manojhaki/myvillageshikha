@@ -80,7 +80,8 @@
 
   .site-header nav {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, auto);
+    justify-content: stretch;
     width: 100%;
     gap: 8px;
     padding-top: 14px;

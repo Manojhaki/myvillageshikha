@@ -14,6 +14,20 @@ npm run dev
 
 Open <http://127.0.0.1:4174/>. To preview the same path used by the repository's GitHub Pages site, open <http://127.0.0.1:4174/myvillageshikha/>. Stop the server with `Ctrl+C`.
 
+### Play The Lantern Trail
+
+Choose **Play game** on the site or open <http://127.0.0.1:4174/game/>. Play the chapters in order, or use **Choose chapter** on the title screen to visit any chapter directly.
+
+1. **The Fox Trail** starts in the village courtyard at dusk. Call three lost cubs with Maya’s lantern, clear the mist, and escort them home.
+2. **The Remembered Path** follows Aama’s old water path across the terraces. Shine at the stump, fern and forked branch, stay nearby to sketch each one, then bring the drawings to the ridge shelter.
+3. **The Forgotten Spring** follows the old channels downhill. Open each outlet with the lantern and walk alongside the moving water until it reaches the village basin.
+
+Open the trail map and choose **Spiral Journal** to read Maya’s discoveries. This browser remembers completed chapters and journal entries. Returning to the title keeps your place while the tab is open. Reloading starts the current chapter from its entrance.
+
+On a computer, use WASD, the arrow keys, or hold the mouse ahead of Maya to move. Space shines the lantern, M opens the trail map, and Escape pauses. On a phone or tablet, drag the left thumbstick and tap the lantern with your other thumb.
+
+The rescue-and-escort idea draws on [the creator’s description of A Goose Tale](https://discourse.threejs.org/t/a-goose-tale-a-short-interactive-adventure/97533). Shikha’s game uses three original illustrated maps, Maya’s walking sprite, and the series artwork and music. Chapter stories and journal text live in `docs/game/story.js`, route geometry in `docs/game/chapters.js`, and game artwork in `docs/game/art/`. Run `npm run check` to exercise all three chapters.
+
 No dependencies or build step are required. To use a different port in PowerShell:
 
 ```powershell
