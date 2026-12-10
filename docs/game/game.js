@@ -1,20 +1,25 @@
-import { newGame, stepGame, chapterHint, WORLD } from './trail.js';
+import { newGame, stepGame, chapterHint, lanternAction, skipFinale, PULSE_COOLDOWN, WORLD } from './trail.js';
 import { createScene } from './scene.js';
 import { bindControls } from './controls.js';
 import { chapterStories } from './story.js';
+import { animateCoverCub } from './cub-gesture.js';
+import { createTrailAudio } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const gameEl = $('game'), canvas = $('scene'), dialog = $('panel'), music = $('music');
 const content = $('panel-content'), actions = $('panel-actions');
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const pulseButton = $('pulse'), pulseRim = pulseButton.querySelector('.rim-fill');
+const coarsePointer = matchMedia('(any-pointer: coarse)');
+const motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
 const assets = {
-  map: './art/trail-map.webp', maya: './art/maya-walk.png',
+  map: './art/trail-map.webp',
   curious: './art/cub-curious.webp', playful: './art/cub-playful.webp',
+  skyline: './art/forest-dusk.webp',
   remembered: './art/remembered-path.webp', spring: './art/forgotten-spring.webp',
 };
 const mapKeys = { 1: 'map', 2: 'remembered', 3: 'spring' };
-const chapterAssets = { 1: ['maya', 'map', 'curious', 'playful'], 2: ['maya', 'remembered'], 3: ['maya', 'spring'] };
 const images = {}, pendingImages = new Map(), runs = new Map();
+let terraceScene, paintedScene;
 const chapterIds = Object.keys(chapterStories).map(Number);
 const bookmarkKey = 'shikha-lantern-journal-v1';
 function readJournal() {
@@ -41,8 +46,9 @@ function saveJournal(next) {
 }
 let scene, game, frame = 0, priorTime = 0, mode = 'title', wantPulse = false;
 let panelBack, screenVersion = 0;
-let sound = false, audioContext;
-music.volume = 0.22;
+const audio = createTrailAudio(music);
+motionPreference.addEventListener('change', event => scene?.setReducedMotion(event.matches));
+animateCoverCub($('cub-listening-strip'));
 for (let i = 0; i < 19; i++) {
   const firefly = document.createElement('i');
   const size = 2 + i % 3;
@@ -65,54 +71,47 @@ function feedback(message) {
   setText($('play-message'), message);
 }
 function toggleSound() {
-  sound = !sound;
+  const sound = !audio.enabled;
+  audio.setEnabled(sound);
   $('sound').setAttribute('aria-pressed', String(sound));
   $('sound').setAttribute('aria-label', sound ? 'Turn sound off' : 'Turn sound on');
   $('sound').querySelector('use').setAttribute('href', sound ? '#i-sound' : '#i-muted');
   $('sound').querySelector('span').textContent = sound ? 'Sound on' : 'Sound off';
-  if (sound) {
-    try {
-      const Audio = window.AudioContext || window.webkitAudioContext;
-      if (Audio) { audioContext ??= new Audio(); audioContext.resume().catch(() => {}); }
-    } catch { /* Music can still play when synthesized chimes are unavailable. */ }
-    music.play().catch(() => {});
-  } else music.pause();
   if (mode === 'pause') showPause();
-}
-function chime(frequencies) {
-  if (!sound || !audioContext || audioContext.state !== 'running') return;
-  frequencies.forEach((frequency, i) => {
-    const t = audioContext.currentTime + i * 0.1;
-    const osc = audioContext.createOscillator(), gain = audioContext.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = frequency;
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.1, t + 0.018);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
-    osc.connect(gain).connect(audioContext.destination);
-    osc.start(t); osc.stop(t + 0.57);
-  });
 }
 
 const controls = bindControls({
-  surface: canvas, stick: $('stick'), knob: $('knob'), pulseButton: $('pulse'),
-  isPlaying: () => mode === 'play', onPulse: () => { wantPulse = true; },
+  surface: canvas, stick: $('stick'), knob: $('knob'), pulseButton,
+  isPlaying: () => mode === 'play', onPulse: () => { if (!game.finale && game.cooldown === 0) wantPulse = true; },
   onPause: () => { if (mode === 'play') showPause(); else if (dialog.open) closePanel(); },
-  onMap: () => { if (mode === 'map') closePanel(); else if (mode === 'play') showMap(); },
+  onMap: () => { if (mode === 'map') closePanel(); else if (mode === 'play' && !game.finale) showMap(); },
   onSound: toggleSound, getPlayerScreen: () => scene?.getPlayerScreen(),
+  getMouseMove: (dx, dy) => scene?.mouseMove?.(dx, dy),
 });
 function freeze() {
   cancelAnimationFrame(frame);
   frame = 0; priorTime = 0; wantPulse = false; controls.reset();
 }
 function drawHud() {
+  const finale = Boolean(game.finale);
+  if ($('hud').dataset.finale !== String(finale)) {
+    $('hud').dataset.finale = String(finale);
+    $('open-journal').hidden = !finale;
+  }
+  const quest = $('quest-name').closest('.quest');
+  const deliveredLastOutlet = game.chapter === 3 && game.progress === game.sites.length;
+  if (quest.hidden !== deliveredLastOutlet) quest.hidden = deliveredLastOutlet;
   setText($('count'), game.progress + ' / 3');
   setText($('objective-text'), chapterHint(game));
-  $('pulse').dataset.ready = String(game.cooldown === 0);
-  setText($('pulse-label'), game.cooldown > 0 ? Math.ceil(game.cooldown) + 's' : 'Shine');
+  const label = lanternAction(game);
+  setText($('pulse-label'), label);
+  const disabled = String(game.cooldown > 0);
+  if (pulseButton.getAttribute('aria-disabled') !== disabled) pulseButton.setAttribute('aria-disabled', disabled);
+  const offset = String(Math.round(100 * game.cooldown / PULSE_COOLDOWN));
+  if (pulseRim.style.strokeDashoffset !== offset) pulseRim.style.strokeDashoffset = offset;
   const start = game.level.start;
   const firstSteps = game.time < 7 && Math.hypot(game.player.x - start.x, game.player.y - start.y) < 24;
-  const moveHint = matchMedia('(any-pointer: coarse)').matches ? 'Drag the thumbstick to follow the golden trail.' : 'Use WASD or the arrow keys to follow the golden trail.';
+  const moveHint = coarsePointer.matches ? 'Drag the thumbstick to follow the golden trail.' : 'Use WASD or the arrow keys to follow the golden trail.';
   feedback(game.messageUntil > game.time ? game.message : firstSteps ? moveHint : '');
 }
 function tick(now) {
@@ -120,13 +119,15 @@ function tick(now) {
   const elapsed = priorTime ? Math.min((now - priorTime) / 1000, 0.1) : 0;
   priorTime = now;
   const { x, y } = controls.readMove();
-  const shining = wantPulse && game.cooldown === 0;
+  const wasInFinale = Boolean(game.finale);
+  const shining = !wasInFinale && wantPulse && game.cooldown === 0;
   const before = game.progress;
   stepGame(game, x, y, elapsed, wantPulse);
   wantPulse = false;
-  if (shining) chime([392, 587]);
+  const firstRelease = game.chapter === 3 && before === 0 && game.flow?.segment === 0;
+  if (shining && !firstRelease) audio.effect('lantern');
   if (game.progress > before) {
-    chime([440, 554, 659]);
+    audio.effect(firstRelease ? 'water' : 'progress');
     if (game.progress > journal.marks[game.chapter - 1]) {
       journal.marks[game.chapter - 1] = game.progress;
       saveJournal(game.chapter);
@@ -134,6 +135,11 @@ function tick(now) {
   }
   scene.draw(game, elapsed);
   drawHud();
+  if (!wasInFinale && game.finale) {
+    controls.reset();
+    audio.effect('madal');
+    $('open-journal').focus({ preventScroll: true });
+  }
   if (game.finished) showEnding();
   else frame = requestAnimationFrame(tick);
 }
@@ -146,8 +152,8 @@ function play() {
   setText($('quest-name'), chapterStories[game.chapter].counter);
   $('quest-icon').setAttribute('href', chapterStories[game.chapter].icon);
   drawHud();
-  canvas.focus({ preventScroll: true });
-  if (sound) music.play().catch(() => {});
+  (game.finale ? $('open-journal') : canvas).focus({ preventScroll: true });
+  audio.resumeMusic();
   frame = requestAnimationFrame(tick);
 }
 function loadImage(name) {
@@ -167,9 +173,22 @@ async function startChapter(id, button, status) {
   button.disabled = true;
   setText(status, 'Opening the trail…');
   try {
-    await Promise.all(chapterAssets[id].map(loadImage));
+    if (id === 1) void loadImage('skyline').catch(() => {});
+    else await loadImage(mapKeys[id]);
+    let nextScene;
+    if (id === 1) {
+      try {
+        const { createTerraceScene } = await import('./terrace-scene.js');
+        terraceScene ??= createTerraceScene(canvas, images, motionPreference.matches);
+        nextScene = terraceScene;
+      } catch (error) {
+        console.warn('Loading the illustrated Fox Trail for this browser.', error);
+        await loadImage('map');
+      }
+    }
     if (version !== screenVersion) return;
-    scene ??= createScene(canvas, images, reducedMotion);
+    scene = nextScene ?? (paintedScene ??= createScene(canvas, images, motionPreference.matches));
+    scene.setReducedMotion(motionPreference.matches);
     const existing = runs.get(id);
     game = existing && !existing.finished ? existing : newGame(id);
     runs.set(id, game);
@@ -187,6 +206,7 @@ function panel(kind, heading, back, emblem = '#i-lamp') {
   setMode(kind);
   panelBack = back;
   $('panel-title').textContent = heading;
+  $('journal-heading').hidden = true;
   dialog.classList.toggle('map-panel', kind === 'map');
   dialog.querySelector('.panel-emblem use').setAttribute('href', emblem);
   content.replaceChildren(); actions.replaceChildren();
@@ -225,11 +245,11 @@ function showPause() {
   panel('pause', 'Trail paused', play);
   const story = chapterStories[game.chapter];
   content.append(el('p', 'Chapter ' + game.chapter + ' · ' + story.title, 'setting'),
-    el('p', story.counter + ' · ' + game.progress + ' of 3'));
+    el('p', game.chapter === 3 && game.progress === game.sites.length ? chapterHint(game) : story.counter + ' · ' + game.progress + ' of 3'));
   action('Resume trail', play, true);
   action('How to play', showHelp);
   action('Choose chapter', () => showChapters(showPause));
-  action(sound ? 'Turn sound off' : 'Turn sound on', toggleSound);
+  action(audio.enabled ? 'Turn sound off' : 'Turn sound on', toggleSound);
   action('Title screen', title);
 }
 function showChapters(back = title) {
@@ -323,11 +343,12 @@ function showEnding() {
     for (const name of ['playful', 'curious', 'playful']) parade.append(illustration(assets[name], '', ''));
     content.append(parade);
   } else if (id === 3) {
+    $('journal-heading').hidden = false;
     content.append(illustration('./art/spring-sketch.webp', 'Maya’s pencil drawing of the spring stone and its spiral.', 'ending-sketch'));
   }
   content.append(el('p', story.after));
   if (id < chapterIds.length) action('Next · ' + chapterStories[id + 1].title, () => showIntro(id + 1, showEnding), true);
-  else action('Read the Spiral Journal', () => showNotes(id, showEnding), true);
+  else action('Read earlier entries', () => showNotes(id, showEnding), true);
   action(id === 1 ? 'Walk the trail again' : 'Replay chapter', () => {
     game = newGame(id);
     runs.set(id, game);
@@ -363,10 +384,14 @@ $('chapters').addEventListener('click', () => showChapters(title));
 $('cover-help').addEventListener('click', showHelp);
 $('sound').addEventListener('click', toggleSound);
 $('map-toggle').addEventListener('click', showMap);
+$('open-journal').addEventListener('click', () => {
+  if (mode === 'play' && skipFinale(game)) showEnding();
+});
 $('pause-toggle').addEventListener('click', showPause);
 $('close-panel').addEventListener('click', closePanel);
 dialog.addEventListener('cancel', event => { event.preventDefault(); closePanel(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) music.pause();
-  else if (sound && mode === 'play') music.play().catch(() => {});
+  if (document.hidden) audio.silence();
+  else audio.resumeMusic();
 });
+window.addEventListener('pagehide', audio.silence);

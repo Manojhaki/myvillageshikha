@@ -1,5 +1,7 @@
 export const WORLD = { width: 1500, height: 1000 };
 export const HOME = { x: 751, y: 820 };
+export const HEARTH = { x: HOME.x + 30, y: HOME.y - 18 };
+export const CEDAR_TRUNK = { x: 316, y: 500, radius: 6.5 };
 export const LANDMARKS = [
   { x: 280, y: 463, name: 'Cedar Hollow' },
   { x: 965, y: 219, name: 'Stone Bridge' },
@@ -62,6 +64,7 @@ const villageBasin = { ...mapPoint(463, 539), name: 'Village basin' };
 const spring = {
   id: 3, title: 'The Forgotten Spring', trailRadius: 32, clearingRadius: 41,
   start: villageBasin, exit: villageBasin,
+  basinSurface: mapPoint(465, 486),
   landmarks: [
     { ...mapPoint(485, 143), name: 'Spring Eye', kind: 'spring' },
     { ...mapPoint(165, 287), name: 'Moss Gate', kind: 'gate' },
@@ -96,7 +99,7 @@ spring.routes = [
 
 const lantern = {
   id: 1, title: 'The Fox Trail', start: HOME, exit: { ...HOME, name: 'Village home' },
-  landmarks: LANDMARKS, routes: ROUTES, waterPaths: [],
+  landmarks: LANDMARKS, routes: ROUTES, waterPaths: [], obstacles: [CEDAR_TRUNK],
 };
 export const CHAPTERS = [lantern, remembered, spring];
 export function chapterConfig(chapter = 1) {

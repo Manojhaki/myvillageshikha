@@ -2,9 +2,10 @@ import {
   WORLD, HOME, LANDMARKS, LANTERN_RADIUS, STUDY_RADIUS, OUTLET_RADIUS,
   MIST_RADIUS, PULSE_DURATION, waypoint,
 } from './trail.js';
+import { createTrailCharacters } from './trail-characters.js';
+import { drawMeshCharacter } from './character-raster.js';
 
 const turn = Math.PI * 2;
-const rows = { down: 0, left: 1, right: 2, up: 3 };
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const between = (start, end, fraction) => start + (end - start) * fraction;
 
@@ -238,6 +239,37 @@ function drawDestination(ctx, point, water, t) {
   ctx.restore();
 }
 
+// The outlet and the journal's destination marker sit on dry land. These
+// widening arcs belong to the water itself, beside the leaf painted in the basin.
+function drawBasinRipples(ctx, center, elapsed, reducedMotion) {
+  ctx.save();
+  ctx.translate(center.x, center.y);
+  // The floating leaf is part of the painted background. Mask its outline so
+  // reflected light passes beneath it when a ring reaches the leaf.
+  ctx.beginPath(); ctx.rect(-124,-54,248,108);
+  ctx.moveTo(34,4); ctx.lineTo(43,0); ctx.lineTo(47,-4); ctx.lineTo(54,-4);
+  ctx.lineTo(58,-7); ctx.lineTo(66,-7); ctx.lineTo(79,-4); ctx.lineTo(91,-2);
+  ctx.lineTo(85,2); ctx.lineTo(83,6); ctx.lineTo(74,9); ctx.lineTo(72,11);
+  ctx.lineTo(49,11); ctx.lineTo(40,7); ctx.closePath(); ctx.clip('evenodd');
+  ctx.lineCap = 'round';
+  for (let i=0; i<3; i++) {
+    const age = reducedMotion ? .77-i*.23 : (elapsed+.12-i*.29) / 1.96;
+    if (age <= 0 || age >= 1) continue;
+    const expansion = 1 - (1-age)**1.7;
+    const x = 48 - expansion*42, y = 2+expansion;
+    const radius = 6 + expansion*91;
+    const strength = Math.min(1,age*7) * (1-age);
+    ctx.globalAlpha = reducedMotion ? .56 : strength;
+    for (const [from,to] of [[.09,2.47],[2.62,4.33],[4.61,6.07]]) {
+      ctx.beginPath(); ctx.ellipse(x,y,radius,radius*.37,-.11,from,to);
+      ctx.lineWidth = 2.7; ctx.strokeStyle = 'rgba(34,91,87,.37)'; ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(x,y-.65,radius,radius*.37,-.11,from,to);
+      ctx.lineWidth = 1.4; ctx.strokeStyle = '#d3ead7'; ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 function drawGuide(ctx, player, guide, t) {
   const dx = guide.x - player.x, dy = guide.y - player.y;
   const distance = Math.hypot(dx, dy);
@@ -282,69 +314,21 @@ function drawPulse(ctx, player, pulse, reduced, chapter) {
   ctx.restore();
 }
 
-function drawMaya(ctx, player, image, t, walkPhase, chapter, sketching) {
-  const size = 67;
-  const frame = player.walking ? Math.floor(walkPhase) % 4 : 0;
-  const row = rows[player.facing] ?? 0;
-  const handX = player.x + (player.facing === 'left' || player.facing === 'up' ? -12 : 13);
-  const handY = player.y - 16.5 - (frame % 2);
-  if (!sketching) glow(ctx, handX, handY + 2, chapter === 1 ? 48 : 27, 'rgba(255,193,83,.19)', 'rgba(253,187,73,.085)', 'rgba(255,178,59,0)');
-  shadow(ctx, player.x, player.y, 10);
-  ctx.drawImage(image, frame*96, row*96, 96, 96, player.x - size/2, player.y - size*88/96, size, size);
-  if (sketching) {
-    ctx.save(); ctx.translate(handX,handY); ctx.rotate(-.18);
-    polygon(ctx,[[-8,-3],[0,-1],[7,-3],[7,3],[0,5],[-8,3]],'#f2ddb2','#654730',1.1);
-    ctx.strokeStyle = '#a08356'; ctx.lineWidth = .85;
-    ctx.beginPath(); ctx.moveTo(0,-1); ctx.lineTo(0,4); ctx.stroke();
-    const offset = Math.sin(t*8)*1.7;
-    ctx.strokeStyle = '#754f37'; ctx.lineWidth = 1.3;
-    ctx.beginPath(); ctx.moveTo(2+offset,.6); ctx.lineTo(6+offset,-5); ctx.stroke();
-    ctx.restore();
-    return;
+// Painted maps use the same articulated models on a fixed oblique projection.
+function paintCharacter(ctx, model, lamp, pixelRatio) {
+  const base = model.anchor;
+  const camera = {
+    groundHeight: () => base.z,
+    project(x, y, z = base.z) {
+      const dy=y-base.y, rise=z-base.z;
+      return {x,y:base.y+.66*dy-.88*rise,depth:1000-.88*dy-.66*rise,scale:1};
+    },
+  };
+  if (model.emitter) {
+    const light=camera.project(lamp.x,lamp.y,lamp.z);
+    glow(ctx,light.x,light.y,18,'rgba(255,205,112,.23)','rgba(247,178,65,.08)','rgba(247,178,65,0)');
   }
-  ctx.save();
-  ctx.translate(handX, handY);
-  ctx.rotate(player.walking ? Math.sin(walkPhase * Math.PI / 2) * .08 : 0);
-  glow(ctx, 0, 2.2, 13 + Math.sin(t*5)*.5, 'rgba(255,216,103,.62)', 'rgba(255,194,65,.22)', 'rgba(255,173,55,0)');
-  ctx.strokeStyle = '#514534'; ctx.lineWidth = 1.15;
-  ctx.beginPath(); ctx.arc(0,-2.4,2.55,Math.PI,turn); ctx.stroke();
-  polygon(ctx, [[-3,-2.4],[2.9,-2.4],[2.55,4.8],[0,6],[-2.6,4.7]], '#fed377', '#67452b', 1.05);
-  polygon(ctx, [[-.95,3.5],[.1,-.4],[1.2,3.7],[.1,4.2]], '#fff6c2');
-  ellipse(ctx, 0, -2.5, 3.8, 1, '#82603a');
-  ellipse(ctx, 0, 5, 2.8, .82, '#80522e');
-  ctx.restore();
-}
-
-function drawCub(ctx, cub, image, t, motion) {
-  const scared = cub.status === 'scared', home = cub.status === 'home';
-  const heights = [35, 32, 38];
-  const height = heights[cub.place], width = height * image.width / image.height;
-  const x = cub.x, y = cub.y;
-  const bounce = motion.walking ? -Math.abs(Math.sin(t * 9.4 + cub.place)) * 2.1 : 0;
-  shadow(ctx, x, y, width * .33);
-  if (home || cub.status === 'following') {
-    glow(ctx, x, y - 6, 19, 'rgba(251,209,110,.18)', 'rgba(251,193,78,.07)', 'rgba(243,180,66,0)');
-  }
-  ctx.save();
-  ctx.translate(x, y + bounce);
-  const facesRight = cub.place !== 1;
-  const wantsRight = cub.status === 'following' ? motion.right : cub.place !== 2;
-  ctx.scale(wantsRight === facesRight ? 1 : -1, 1);
-  if (scared) ctx.rotate(Math.sin(t*7) * .025);
-  ctx.drawImage(image, -width/2, -height, width, height);
-  ctx.restore();
-  if (cub.status === 'lost' || scared) {
-    // Paper diamond with a lantern spark, replaced by an exclamation when frightened.
-    const badgeY = y - height - 10 + Math.sin(t*2.1+cub.place) * 1.4;
-    const fill = scared ? '#bf6251' : '#f4cd7d';
-    polygon(ctx, [[x,badgeY-5.3],[x+5,badgeY],[x,badgeY+5.5],[x-5,badgeY]], fill, '#614b39', 1.05);
-    if (scared) {
-      ctx.fillStyle = '#fff0d0'; ctx.fillRect(x-.6,badgeY-2.7,1.2,3);
-      ellipse(ctx,x,badgeY+2,.7,.7,'#fff0d0');
-    } else {
-      polygon(ctx, [[x,badgeY-2.3],[x+.8,badgeY-.4],[x+2,badgeY],[x+.7,badgeY+.5],[x,badgeY+2.3],[x-.7,badgeY+.4],[x-2,badgeY],[x-.7,badgeY-.5]], '#795137');
-    }
-  }
+  drawMeshCharacter(ctx,model,camera,lamp,pixelRatio);
 }
 
 function drawWisp(ctx, wisp, trail, t) {
@@ -383,30 +367,31 @@ const fireflies = Array.from({length: 56}, (_, i) => ({
 
 export function createScene(canvas, images, reducedMotion = false) {
   const ctx = canvas.getContext('2d', { alpha: false });
-  let left = 0, top = 0, scale = 1, screenX = 0, screenY = 0, walkPhase = 0;
+  const updateCharacters = createTrailCharacters();
+  let left = 0, top = 0, baseScale = 1, screenX = 0, screenY = 0;
   let previousGame, needsSnap = true, guide, guideRefresh = -1, guideState = '';
   let channels = [];
-  let cubMotion = [], wispTrails = [], lastTrailTime = -1;
+  let wispTrails = [], lastTrailTime = -1;
   let width = 0, height = 0, dpr = 0, vignette;
 
   function snap() {
     needsSnap = true;
     guideRefresh = -1;
     lastTrailTime = -1;
-    cubMotion = []; wispTrails = [];
-    walkPhase = 0;
+    wispTrails = [];
   }
 
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return false;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    if (w === width && h === height && ratio === dpr) return true;
+    if (w === width && h === height && ratio === dpr &&
+      canvas.width === Math.round(w*ratio) && canvas.height === Math.round(h*ratio)) return true;
     width = w; height = h; dpr = ratio;
     canvas.width = Math.round(width*dpr);
     canvas.height = Math.round(height*dpr);
     const viewWidth = clamp(480 * (width/height), 450, 960);
-    scale = Math.max(width/viewWidth, width/WORLD.width, height/WORLD.height);
+    baseScale = Math.max(width/viewWidth, width/WORLD.width, height/WORLD.height);
     ctx.setTransform(dpr,0,0,dpr,0,0);
     vignette = ctx.createRadialGradient(width*.5,height*.48,Math.min(width,height)*.22,width*.5,height*.48,Math.hypot(width,height)*.55);
     vignette.addColorStop(0,'rgba(9,26,32,0)');
@@ -424,9 +409,31 @@ export function createScene(canvas, images, reducedMotion = false) {
     }
     const { chapter, player, sites } = game;
     const water = chapter === 3;
+    const basin = game.level.basinSurface;
+    const finale = game.finale;
+    const cameraTime = finale ? reducedMotion ? 1 : clamp(finale.elapsed/.9,0,1) : 0;
+    const ease = cameraTime*cameraTime*(3-2*cameraTime);
+    // Look down the last stretch while it fills. The first ripple and its sound
+    // then land in the same shot even when Maya follows on the far side of the bank.
+    const lastDelivery = game.flow && game.flow.segment === game.level.waterPaths.length-1;
+    const approach = lastDelivery && !reducedMotion ? clamp((game.flow.progress-.68)/.32,0,1) : 0;
+    const focus = finale ? .84+.16*ease : .84*approach*approach*(3-2*approach);
+    // Frame both the pool and its observer when she arrives on the far bank.
+    // On a particularly narrow screen, keep the water and its ripples in view.
+    const shotWidth = basin ? Math.max(340,Math.abs(player.x-basin.x)+180) : 340;
+    const basinScale = Math.max(baseScale, Math.min(baseScale*1.28, width/shotWidth));
+    const scale = between(baseScale,basinScale,ease);
     const visibleWidth = width/scale, visibleHeight = height/scale;
-    const targetX = clamp(player.x - visibleWidth*.5,0,WORLD.width-visibleWidth);
-    const targetY = clamp(player.y - visibleHeight*.57,0,WORLD.height-visibleHeight);
+    let focusX = player.x;
+    if (focus) {
+      const halfWidth = width/basinScale/2;
+      const twoShot = clamp(basin.x,player.x-halfWidth+25,player.x+halfWidth-25);
+      const margin = Math.max(0,halfWidth-142);
+      focusX = between(player.x,clamp(twoShot,basin.x-margin,basin.x+margin),focus);
+    }
+    const focusY = focus ? between(player.y,basin.y,focus) : player.y;
+    const targetX = clamp(focusX - visibleWidth*.5,0,WORLD.width-visibleWidth);
+    const targetY = clamp(focusY - visibleHeight*(.57-.07*focus),0,WORLD.height-visibleHeight);
     const blend = needsSnap || reducedMotion ? 1 : 1 - Math.exp(-Math.min(dt,.2)*8.5);
     left = between(left,targetX,blend); top = between(top,targetY,blend);
     // A rotation/resize can move a world edge inside the viewport in one frame.
@@ -434,8 +441,7 @@ export function createScene(canvas, images, reducedMotion = false) {
     needsSnap = false;
     screenX = (player.x-left)*scale; screenY = (player.y-top)*scale;
     const t = reducedMotion ? 0 : game.time;
-    if (player.walking && !reducedMotion) walkPhase = (walkPhase+Math.min(dt,.2)*7.5)%4;
-    else walkPhase = 0;
+    const cast = updateCharacters(game, {project:() => ({scale})}, dt, reducedMotion, true);
     const inView = (x,y,margin=65) => x>left-margin && y>top-margin && x<left+visibleWidth+margin && y<top+visibleHeight+margin;
 
     ctx.setTransform(dpr*scale,0,0,dpr*scale,-left*dpr*scale,-top*dpr*scale);
@@ -449,13 +455,14 @@ export function createScene(canvas, images, reducedMotion = false) {
       LANDMARKS.forEach((p,i)=>{ if (inView(p.x,p.y)) drawSign(ctx,p,i); });
     } else {
       if (water) drawWater(ctx,channels,game,t);
-      const readyToReturn = (water ? game.waterDelivered : game.progress) === sites.length;
+      if (finale) drawBasinRipples(ctx,basin,finale.elapsed,reducedMotion);
+      const readyToReturn = !water && game.progress === sites.length;
       const exit = game.level.exit;
       if (readyToReturn && inView(exit.x,exit.y)) drawDestination(ctx,exit,water,t);
     }
 
     const state = (chapter === 1 ? game.cubs : sites).map(actor=>actor.status).join('/') + game.waterDelivered;
-    if (!game.finished) {
+    if (!game.finished && !finale) {
       if (game.time>=guideRefresh || state!==guideState || !guide) {
         guide=waypoint(game); guideRefresh=game.time+.12; guideState=state;
       }
@@ -475,27 +482,14 @@ export function createScene(canvas, images, reducedMotion = false) {
     }
     if (sample) lastTrailTime=game.time;
 
-    // Compare ground positions so Maya can pass in front of and behind landmarks.
-    const actors = [...sites,player,...game.cubs].sort((a,b)=>a.y-b.y);
+    // Ground contacts set the drawing order with the illustrated landmarks.
+    const actors = [...sites, ...cast.map(model => ({...model.anchor,model}))].sort((a,b)=>a.y-b.y);
+    const lamp = cast[0].emitter && {...cast[0].emitter,pulse:game.pulse/PULSE_DURATION};
     for (const actor of actors) {
-      if (actor === player) {
-        const sketching = chapter === 2 && sites[game.progress]?.status === 'studying';
-        drawMaya(ctx,player,images.maya,t,walkPhase,chapter,sketching);
-        continue;
-      }
-      if (actor.kind) {
-        if (inView(actor.x,actor.y,85)) {
-          if (water) drawWaterControl(ctx,actor,t);
-          else drawSiteBadge(ctx,actor.x-15,actor.y-38,actor.status,actor.progress,false,t);
-        }
-        continue;
-      }
-      const motion = cubMotion[actor.place] ??= {x:actor.x,y:actor.y,right:true,walking:false};
-      const dx=actor.x-motion.x, dy=actor.y-motion.y;
-      if (Math.abs(dx)>.05) motion.right=dx>0;
-      motion.walking=!reducedMotion && actor.status==='following' && Math.abs(dx)+Math.abs(dy)>.12;
-      motion.x=actor.x; motion.y=actor.y;
-      if (inView(actor.x,actor.y)) drawCub(ctx,actor,actor.place===1?images.playful:images.curious,t,motion);
+      if (!inView(actor.x,actor.y,95)) continue;
+      if (actor.model) paintCharacter(ctx, actor.model, lamp, Math.min(2,dpr*scale));
+      else if (water) drawWaterControl(ctx,actor,t);
+      else drawSiteBadge(ctx,actor.x-15,actor.y-38,actor.status,actor.progress,false,t);
     }
     for (const fly of fireflies) {
       if (!inView(fly.x,fly.y,8)) continue;
@@ -511,6 +505,7 @@ export function createScene(canvas, images, reducedMotion = false) {
 
   return {
     draw, snap,
+    setReducedMotion(reduce) { reducedMotion = reduce; },
     getPlayerScreen() {
       const bounds = canvas.getBoundingClientRect();
       return {x:bounds.left+screenX, y:bounds.top+screenY};

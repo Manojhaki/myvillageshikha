@@ -1,0 +1,89 @@
+// The original trail coordinates stay on the ground plane: x is east, y is south.
+// Heights are in the same world units and increase upwards.
+export function groundHeight(x, y) {
+  const northernBench = 21 * (1 + Math.tanh((650 - y) / 240));
+  const cedarX = (x - 280) / 212;
+  const cedarY = (y - 463) / 218;
+  const cedarRise = 72 * Math.exp(-cedarX * cedarX - cedarY * cedarY);
+  const rolling = 6 * Math.sin(x / 145 + y / 210) + 4 * Math.cos(y / 125 - x / 330);
+  return 14 + northernBench + cedarRise + rolling;
+}
+
+const pitch = 36 * Math.PI / 180;
+const sinPitch = Math.sin(pitch);
+const cosPitch = Math.cos(pitch);
+const halfFieldOfView = 31 * Math.PI / 180;
+// Bounds on the analytic surface above, including the parts outside the playable trail.
+const lowestGround = 4;
+const highestGround = 138;
+
+export function createTerraceCamera() {
+  let tracking = false;
+  let focusX = 0, focusY = 0;
+  let eyeY = 0, eyeHeight = 0;
+  let centerX = 0, centerY = 0, focalLength = 1;
+
+  function snap() { tracking = false; }
+
+  function update(player, viewportWidth, viewportHeight, dt = 0, reducedMotion = false) {
+    const width = Math.max(1, viewportWidth), height = Math.max(1, viewportHeight);
+    const follow = tracking && !reducedMotion ? -Math.expm1(-7 * Math.max(0, dt)) : 1;
+    focusX += (player.x - focusX) * follow;
+    focusY += (player.y - focusY) * follow;
+    tracking = true;
+
+    centerX = width * .5;
+    centerY = height * .56;
+    focalLength = height / (2 * Math.tan(halfFieldOfView));
+    const framing = Math.min(1.95, Math.max(1.25, 1.39 + (width - 390) * .00063));
+    const landscapeFit = Math.min(1, Math.max(.62, height / 540));
+    const distance = focalLength / (framing * landscapeFit);
+    eyeY = focusY + distance * cosPitch;
+    eyeHeight = groundHeight(focusX, focusY) + distance * sinPitch;
+  }
+
+  function project(x, y, height = groundHeight(x, y)) {
+    const south = y - eyeY, up = height - eyeHeight;
+    const depth = -cosPitch * south - sinPitch * up;
+    // A caller can clip a primitive using its signed depth before drawing it.
+    const scale = focalLength / Math.max(1, depth);
+    return {
+      x: centerX + (x - focusX) * scale,
+      y: centerY + (sinPitch * south - cosPitch * up) * scale,
+      depth, scale,
+    };
+  }
+
+  function unproject(screenX, screenY) {
+    const right = (screenX - centerX) / focalLength;
+    // An offscreen drag beyond the horizon still resolves to distant ground.
+    const down = Math.max((screenY - centerY) / focalLength, -.99 * Math.tan(pitch));
+    const south = -cosPitch + down * sinPitch;
+    const up = -sinPitch - down * cosPitch;
+    const first = Math.max(0, (highestGround - eyeHeight) / up);
+    const last = (lowestGround - eyeHeight) / up;
+    const aboveGround = depth => eyeHeight + depth * up
+      - groundHeight(focusX + right * depth, eyeY + south * depth);
+
+    // Select the first crossing of the ray, including where a ridge hides its far side.
+    let near = first, far = last;
+    for (let step = 1; step <= 24; step++) {
+      far = first + (last - first) * step / 24;
+      if (aboveGround(far) <= 0) break;
+      near = far;
+    }
+    for (let step = 0; step < 20; step++) {
+      const middle = (near + far) / 2;
+      if (aboveGround(middle) > 0) near = middle;
+      else far = middle;
+    }
+    const depth = (near + far) / 2;
+    return { x: focusX + right * depth, y: eyeY + south * depth };
+  }
+
+  function view() {
+    return { eyeX: focusX, eyeY, eyeHeight, centerX, centerY, focalLength, sinPitch, cosPitch };
+  }
+
+  return { update, project, unproject, snap, view };
+}

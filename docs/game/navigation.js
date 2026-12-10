@@ -1,5 +1,6 @@
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 export function buildNavigation(level, clearings, trailRadius, world) {
+  const obstacles = level.obstacles ?? [];
   const vertices = [...new Set(level.routes.flat())];
   const segments = level.routes.flatMap(route => route.slice(1).map((b, i) => {
     const a = route[i];
@@ -23,10 +24,14 @@ export function buildNavigation(level, clearings, trailRadius, world) {
     return { ...result, distance: Math.sqrt(minimum) };
   }
 
-  function isWalkable(x, y) {
+  function insideTrail(x, y) {
     if (x < 0 || y < 0 || x > world.width || y > world.height) return false;
     if (clearings.some(c => (x - c.x) ** 2 + (y - c.y) ** 2 <= c.radius ** 2)) return true;
     return nearestSegment(x, y).distance <= trailRadius + 0.00001;
+  }
+
+  function isWalkable(x, y) {
+    return insideTrail(x, y) && !obstacles.some(o => Math.hypot(x-o.x,y-o.y) < o.radius-.00001);
   }
 
   // When a move reaches the forest edge, keep its component along the edge.
@@ -45,6 +50,13 @@ export function buildNavigation(level, clearings, trailRadius, world) {
       const scale = radius / (gap + radius);
       x = centre.x + (x - centre.x) * scale;
       y = centre.y + (y - centre.y) * scale;
+    }
+    for (const obstacle of obstacles) {
+      const dx = x - obstacle.x, dy = y - obstacle.y;
+      if (Math.hypot(dx,dy) >= obstacle.radius) continue;
+      const angle = dx || dy ? Math.atan2(dy,dx) : Math.atan2(actor.y-obstacle.y,actor.x-obstacle.x);
+      x = obstacle.x + Math.cos(angle) * obstacle.radius;
+      y = obstacle.y + Math.sin(angle) * obstacle.radius;
     }
     actor.x = x;
     actor.y = y;
@@ -75,12 +87,12 @@ export function buildNavigation(level, clearings, trailRadius, world) {
     const steps = Math.ceil(distance(from, to) / 14);
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
-      if (!isWalkable(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y))) return false;
+      if (!insideTrail(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y))) return false;
     }
     return true;
   }
 
-  function nextTurn(from, to) {
+  function routeTurn(from, to) {
     if (distance(from, to) <= 175 && clearLine(from, to)) return to;
     const start = nearestSegment(from.x, from.y), end = nearestSegment(to.x, to.y);
     let best = Infinity, first = 0, last = 0;
@@ -104,6 +116,27 @@ export function buildNavigation(level, clearings, trailRadius, world) {
       if (distance(from, guide) >= 105) break;
     }
     return guide;
+  }
+
+  function nextTurn(from, to) {
+    const target = routeTurn(from,to);
+    if (!obstacles.length) return target;
+    const dx = target.x-from.x, dy = target.y-from.y;
+    const lengthSquared = dx*dx+dy*dy;
+    if (!lengthSquared) return target;
+    for (const obstacle of obstacles) {
+      const t = Math.max(0,Math.min(1,((obstacle.x-from.x)*dx+(obstacle.y-from.y)*dy)/lengthSquared));
+      if (Math.hypot(from.x+dx*t-obstacle.x,from.y+dy*t-obstacle.y) >= obstacle.radius-.00001) continue;
+      // A short arc around the trunk keeps a following cub moving even when
+      // Maya walks straight across the far side of it.
+      const enter = Math.atan2(from.y-obstacle.y,from.x-obstacle.x);
+      const exit = Math.atan2(target.y-obstacle.y,target.x-obstacle.x);
+      const turn = Math.atan2(Math.sin(exit-enter),Math.cos(exit-enter));
+      const angle = enter + Math.sign(turn || 1) * Math.min(.65,Math.abs(turn));
+      const clearance = obstacle.radius+5;
+      return {x:obstacle.x+clearance*Math.cos(angle), y:obstacle.y+clearance*Math.sin(angle)};
+    }
+    return target;
   }
 
   return { isWalkable, move, nextTurn, nearestSegment };

@@ -10,7 +10,7 @@ function limitMove(x, y) {
   return { x: x / length, y: y / length };
 }
 
-export function bindControls({ surface, stick, knob, pulseButton, isPlaying, onPulse, onPause, onMap, onSound, getPlayerScreen }) {
+export function bindControls({ surface, stick, knob, pulseButton, isPlaying, onPulse, onPause, onMap, onSound, getPlayerScreen, getMouseMove }) {
   const keys = new Set();
   let stickId = null;
   let stickMove = { x: 0, y: 0 };
@@ -72,7 +72,7 @@ export function bindControls({ surface, stick, knob, pulseButton, isPlaying, onP
     }
     const dx = mouse.x - center.x, dy = mouse.y - center.y;
     if (Math.hypot(dx, dy) < 5) return { x: 0, y: 0 };
-    return limitMove(dx / 40, dy / 40);
+    return getMouseMove?.(dx,dy) ?? limitMove(dx / 40, dy / 40);
   }
 
   window.addEventListener('keydown', event => {

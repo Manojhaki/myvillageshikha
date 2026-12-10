@@ -18,22 +18,37 @@ Open <http://127.0.0.1:4174/>. To preview the same path used by the repository's
 
 Choose **Play game** on the site or open <http://127.0.0.1:4174/game/>. Play the chapters in order, or use **Choose chapter** on the title screen to visit any chapter directly.
 
-1. **The Fox Trail** starts in the village courtyard at dusk. Call three lost cubs with Maya’s lantern, clear the mist, and escort them home.
+1. **The Fox Trail** starts in the village courtyard at dusk. Follow Maya up the terraced hillside to Cedar Hollow, cross the Stone Bridge, and reach Flag Meadow. Call three lost cubs with the lantern, clear the mist, and escort them home.
 2. **The Remembered Path** follows Aama’s old water path across the terraces. Shine at the stump, fern and forked branch, stay nearby to sketch each one, then bring the drawings to the ridge shelter.
 3. **The Forgotten Spring** follows the old channels downhill. Open each outlet with the lantern and walk alongside the moving water until it reaches the village basin.
 
 Open the trail map and choose **Spiral Journal** to read Maya’s discoveries. This browser remembers completed chapters and journal entries. Returning to the title keeps your place while the tab is open. Reloading starts the current chapter from its entrance.
 
-On a computer, use WASD, the arrow keys, or hold the mouse ahead of Maya to move. Space shines the lantern, M opens the trail map, and Escape pauses. On a phone or tablet, drag the left thumbstick and tap the lantern with your other thumb.
+Choose **Sound on** to hear the lantern, spring water and madal cues during play.
 
-The rescue-and-escort idea draws on [the creator’s description of A Goose Tale](https://discourse.threejs.org/t/a-goose-tale-a-short-interactive-adventure/97533). Shikha’s game uses three original illustrated maps, Maya’s walking sprite, and the series artwork and music. Chapter stories and journal text live in `docs/game/story.js`, route geometry in `docs/game/chapters.js`, and game artwork in `docs/game/art/`. Run `npm run check` to exercise all three chapters.
+On a computer, use WASD, the arrow keys, or hold the mouse ahead of Maya to move. Space uses the lantern, M opens the trail map, and Escape pauses. On a phone or tablet, drag the left thumbstick and use the lantern with your other thumb. Its label changes to **Call cub**, **Sketch**, or **Open outlet** near the matching target. The ring around it shows when it is ready again.
 
-No dependencies or build step are required. To use a different port in PowerShell:
+Maya is an animated 3D character throughout the game. In The Fox Trail, the three fox cubs turn, prick their ears and trot behind her through the modeled terraces. The two later chapters place Maya against their original painted maps. Her journal opens when she stops to sketch. The rescue-and-escort mechanic draws on [A Goose Tale](https://discourse.threejs.org/t/a-goose-tale-a-short-interactive-adventure/97533).
+
+The character geometry is authored in `docs/game/maya-model.js` and `docs/game/fox-model.js`. To use the characters in a 3D editor, import [Maya](artwork/models/Maya.glb) or the [fox cub](artwork/models/Fox-cub.glb). Each GLB includes a locomotion loop. Run `npm run models:export` to rebuild them. Chapter stories and journal text live in `docs/game/story.js`, routes in `docs/game/chapters.js`, and the first chapter’s scenery in `docs/game/terrace-world.js`. Run `npm run check` to exercise all three chapters.
+
+The static preview runs directly with Node.js. To use a different port in PowerShell:
 
 ```powershell
 $env:PORT = '4175'
 npm run dev
 ```
+
+### Generate game audio with ElevenLabs
+
+The game plays three sound effects from `docs/game/audio/`. To produce new takes, install the authoring SDK with `npm ci` and configure ElevenLabs with `npx -y @elevenlabs/cli@latest onboard init` from the repository root. Preview the prompts with a dry run, or choose a single effect to replace.
+
+```sh
+npm run audio:generate -- --dry-run
+npm run audio:generate -- --only fx-water --replace
+```
+
+Generation uses ElevenLabs credits and skips existing clips by default. To audition a journal reading locally, supply your chosen voice ID with `npm run audio:generate -- --only maya-2-1 --voice-id YOUR_VOICE_ID`. You can also set `ELEVENLABS_VOICE_ID` and select `--only narration` to audition all eight readings. Auditions are stored outside the website in `node_modules/.cache/shikha-game-audio/auditions/`. Copy any takes you want to keep before reinstalling dependencies.
 
 ## Host on AWS Amplify
 
