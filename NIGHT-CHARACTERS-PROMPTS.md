@@ -5,8 +5,8 @@ Preview artwork only; no website changes. Generated with the built-in ImageGen t
 ## bhumi
 
 References:
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\magar-bhumi-cardboard-v2.png
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\magar-maya-cardboard-v2.png
+- `docs/assets/magar-bhumi-cardboard-v2.png`
+- `docs/assets/magar-maya-cardboard-v2.png`
 
 Final prompt:
 
@@ -15,9 +15,9 @@ Use case: identity-preserve and style-transfer. Image 1 is the EDIT TARGET: the 
 ## porcupine
 
 References:
-- C:\Users\manoj\.codex\generated_images\01a136bf-3161-7f43-a037-7b489b2c78d2\exec-2a7ff642-58d4-4c19-b1e6-8af1961dd284.png
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\cardboard-red-panda.png
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\magar-maya-cardboard-v2.png
+- Original animal reference sheet (unversioned), bottom-left porcupine panel.
+- `docs/assets/cardboard-red-panda.png`
+- `docs/assets/magar-maya-cardboard-v2.png`
 
 Final prompt:
 
@@ -26,9 +26,9 @@ Use case: style-transfer. Image 1 is the EDIT TARGET for the small porcupine in 
 ## civet
 
 References:
-- C:\Users\manoj\.codex\generated_images\01a136bf-3161-7f43-a037-7b489b2c78d2\exec-2a7ff642-58d4-4c19-b1e6-8af1961dd284.png
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\cardboard-red-panda.png
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\magar-maya-cardboard-v2.png
+- Original animal reference sheet (unversioned), bottom-center masked palm civet panel.
+- `docs/assets/cardboard-red-panda.png`
+- `docs/assets/magar-maya-cardboard-v2.png`
 
 Final prompt:
 
@@ -37,8 +37,8 @@ Use case: style-transfer. Image 1 is the EDIT TARGET for the masked palm civet i
 ## owl
 
 References:
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\woodland-owl-overlay.png
-- C:\Users\manoj\OneDrive\Documents\Playground\projects\cardboard-cinema\dist\assets\cardboard-red-panda.png
+- `docs/assets/woodland-owl-overlay.png`
+- `docs/assets/cardboard-red-panda.png`
 
 Final prompt:
 
