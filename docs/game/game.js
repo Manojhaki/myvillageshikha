@@ -70,13 +70,16 @@ function setText(element, value) {
 function feedback(message) {
   setText($('play-message'), message);
 }
+function updateSoundSwitch() {
+  const button = $('sound');
+  button.setAttribute('aria-pressed', String(audio.enabled));
+  button.setAttribute('aria-label', audio.enabled ? 'Turn sound off' : 'Turn sound on');
+  button.querySelector('use').setAttribute('href', audio.enabled ? '#i-sound' : '#i-muted');
+  button.querySelector('span').textContent = audio.enabled ? 'Sound on' : 'Sound off';
+}
 function toggleSound() {
-  const sound = !audio.enabled;
-  audio.setEnabled(sound);
-  $('sound').setAttribute('aria-pressed', String(sound));
-  $('sound').setAttribute('aria-label', sound ? 'Turn sound off' : 'Turn sound on');
-  $('sound').querySelector('use').setAttribute('href', sound ? '#i-sound' : '#i-muted');
-  $('sound').querySelector('span').textContent = sound ? 'Sound on' : 'Sound off';
+  audio.setEnabled(!audio.enabled);
+  updateSoundSwitch();
   if (mode === 'pause') showPause();
 }
 
@@ -169,6 +172,8 @@ function loadImage(name) {
 }
 async function startChapter(id, button, status) {
   if (button.disabled) return;
+  // Start from the player's tap or keypress, before chapter loading yields the user gesture.
+  audio.start();
   const version = screenVersion;
   button.disabled = true;
   setText(status, 'Opening the trail…');
@@ -374,6 +379,7 @@ function title() {
   $('begin').focus({ preventScroll: true });
 }
 function closePanel() { if (dialog.open) panelBack(); }
+updateSoundSwitch();
 updateCover();
 $('begin').addEventListener('click', () => {
   const id = game && !game.finished ? game.chapter : journal.next;

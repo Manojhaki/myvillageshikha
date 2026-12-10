@@ -24,7 +24,7 @@ Choose **Play game** on the site or open <http://127.0.0.1:4174/game/>. Play the
 
 Open the trail map and choose **Spiral Journal** to read Maya’s discoveries. This browser remembers completed chapters and journal entries. Returning to the title keeps your place while the tab is open. Reloading starts the current chapter from its entrance.
 
-Choose **Sound on** to hear the lantern, spring water and madal cues during play.
+Music and sound effects start when you enter a chapter. Use the sound switch on the title screen or in the pause menu to mute them. The game remembers your choice on this device.
 
 On a computer, use WASD, the arrow keys, or hold the mouse ahead of Maya to move. Space uses the lantern, M opens the trail map, and Escape pauses. On a phone or tablet, drag the left thumbstick and use the lantern with your other thumb. Its label changes to **Call cub**, **Sketch**, or **Open outlet** near the matching target. The ring around it shows when it is ready again.
 

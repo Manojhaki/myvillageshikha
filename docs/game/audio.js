@@ -1,14 +1,16 @@
 const musicVolume = .22;
 const effectVolumes = { lantern: .48, water: .48, madal: .63 };
 const audioURL = name => new URL('./audio/' + name + '.mp3', import.meta.url).href;
+const soundPreference = 'shikha-lantern-sound';
 
 export function createTrailAudio(music) {
-  let enabled = false, context = null;
+  let enabled = true, started = false, context = null;
+  try { enabled = localStorage.getItem(soundPreference) !== 'off'; } catch { /* Storage is optional. */ }
   const samples = new Map(), activeTones = new Set();
   music.volume = musicVolume;
 
   function resumeMusic() {
-    if (enabled && !document.hidden) music.play().catch(() => {});
+    if (enabled && started && !document.hidden && music.paused) music.play().catch(() => {});
   }
 
   function silence() {
@@ -21,9 +23,9 @@ export function createTrailAudio(music) {
     activeTones.clear();
   }
 
-  function setEnabled(next) {
-    enabled = next;
-    if (!enabled) { silence(); return; }
+  function start() {
+    if (!enabled) return;
+    started = true;
     try {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
       if (AudioContext) {
@@ -41,6 +43,13 @@ export function createTrailAudio(music) {
       player.load();
     }
     resumeMusic();
+  }
+
+  function setEnabled(next) {
+    enabled = next;
+    try { localStorage.setItem(soundPreference, enabled ? 'on' : 'off'); } catch { /* Keep the in-memory choice. */ }
+    if (enabled) start();
+    else silence();
   }
 
   function tone(from, to, volume, duration, offset = 0, attack = .017) {
@@ -90,5 +99,5 @@ export function createTrailAudio(music) {
     });
   }
 
-  return { get enabled() { return enabled; }, setEnabled, effect, silence, resumeMusic };
+  return { get enabled() { return enabled; }, start, setEnabled, effect, silence, resumeMusic };
 }
