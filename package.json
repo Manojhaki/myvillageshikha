@@ -12,6 +12,11 @@
     "test:spiral": "node scripts/test-spiral-input.mjs",
     "test:scenery": "node scripts/test-scenery-scroll.mjs",
     "test:loader": "node scripts/test-site-loader.mjs",
-    "test:night": "node scripts/test-night-mode.mjs"
+    "test:night": "node scripts/test-night-mode.mjs",
+    "audio:generate": "node scripts/generate-game-audio.mjs",
+    "models:export": "node scripts/export-game-characters.mjs"
+  },
+  "devDependencies": {
+    "@elevenlabs/elevenlabs-js": "^2.82.0"
   }
 }

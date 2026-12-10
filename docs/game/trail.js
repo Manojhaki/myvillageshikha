@@ -11,6 +11,7 @@ export const MIST_RADIUS = 43;
 export const STUDY_RADIUS = 76;
 export const OUTLET_RADIUS = 82;
 export const WATER_FOLLOW_RADIUS = 145;
+export const BASIN_BEAT_DURATION = 2.4;
 const studyDuration = 1.3;
 const waterSpeed = 108;
 const playerSpeed = 178;
@@ -50,7 +51,7 @@ function moveMist(game) {
 export function newGame(chapter = 1) {
   const level = chapterConfig(chapter);
   const game = {
-    chapter, level, progress: 0, waterDelivered: 0, flow: null,
+    chapter, level, progress: 0, waterDelivered: 0, flow: null, finale: null,
     player: { x: level.start.x, y: level.start.y, facing: 'up', walking: false },
     cubs: chapter === 1 ? LANDMARKS.map(({ x, y }, place) => ({ x, y, place, status: 'lost' })) : [],
     wisps: chapter === 1 ? patrols.map((p, place) => ({ x: p.x, y: p.y, place, dispelled: 0 })) : [],
@@ -68,12 +69,29 @@ function say(game, message) {
   game.messageUntil = game.time + 3.2;
 }
 
+function canCallCub(player, cub) {
+  return (cub.status === 'lost' || cub.status === 'scared') && distance(player, cub) <= LANTERN_RADIUS;
+}
+
+function withinSiteReach(game, site) {
+  return distance(game.player, site) <= (game.chapter === 2 ? STUDY_RADIUS : OUTLET_RADIUS);
+}
+
+export function lanternAction(game) {
+  if (game.cooldown > 0 && game.lastLanternAction) return game.lastLanternAction;
+  if (game.chapter === 1) return game.cubs.some(cub => canCallCub(game.player, cub)) ? 'Call cub' : 'Shine';
+  const site = game.sites[game.progress];
+  if (!game.flow && site?.status === 'ready' && withinSiteReach(game, site)) {
+    return game.chapter === 2 ? 'Sketch' : 'Open outlet';
+  }
+  return 'Shine';
+}
+
 function lightSite(game) {
   const site = game.sites[game.progress];
   if (!site || game.flow) return;
-  const radius = game.chapter === 2 ? STUDY_RADIUS : OUTLET_RADIUS;
-  if (distance(game.player, site) > radius) {
-    if (game.sites.some(s => s.status === 'waiting' && distance(game.player, s) <= radius)) {
+  if (!withinSiteReach(game, site)) {
+    if (game.sites.some(s => s.status === 'waiting' && withinSiteReach(game, s))) {
       say(game, game.chapter === 2 ? 'Find ' + site.name + ' first.' : 'The water must reach this outlet first.');
     }
     return;
@@ -96,6 +114,7 @@ function lightSite(game) {
 }
 
 function pulseLantern(game) {
+  game.lastLanternAction = lanternAction(game);
   game.pulse = PULSE_DURATION;
   game.cooldown = PULSE_COOLDOWN;
   if (game.chapter !== 1) {
@@ -110,7 +129,7 @@ function pulseLantern(game) {
     }
   }
   for (const cub of game.cubs) {
-    if ((cub.status === 'lost' || cub.status === 'scared') && distance(game.player, cub) <= LANTERN_RADIUS) {
+    if (canCallCub(game.player, cub)) {
       cub.status = 'following';
       called++;
     }
@@ -157,10 +176,24 @@ function updateCubs(game, dt) {
 
 function finishAtExit(game, message) {
   if (distance(game.player, game.level.exit) <= (game.level.clearingRadius ?? HOME_RADIUS)) {
-    game.finished = true;
     game.player.walking = false;
+    game.finished = true;
     say(game, message);
   }
+}
+
+export function skipFinale(game) {
+  if (!game.finale || game.finished) return false;
+  game.finale.elapsed = BASIN_BEAT_DURATION;
+  game.finished = true;
+  return true;
+}
+
+function advanceFinale(game, dt) {
+  const elapsed = Math.min(dt, BASIN_BEAT_DURATION - game.finale.elapsed);
+  game.time += elapsed;
+  game.finale.elapsed += elapsed;
+  if (game.finale.elapsed >= BASIN_BEAT_DURATION) game.finished = true;
 }
 
 function updateSketch(game, dt) {
@@ -188,12 +221,7 @@ function updateSketch(game, dt) {
 
 function updateWater(game, dt) {
   const flow = game.flow;
-  if (!flow) {
-    if (game.waterDelivered === game.sites.length) {
-      finishAtExit(game, 'Fresh water flows into the village basin.');
-    }
-    return;
-  }
+  if (!flow) return;
   if (distance(game.player, flow) > WATER_FOLLOW_RADIUS) return;
   const path = game.level.waterPaths[flow.segment];
   let remaining = waterSpeed * dt;
@@ -218,19 +246,31 @@ function updateWater(game, dt) {
       nextSite.status = 'ready';
       say(game, 'Water has reached ' + nextSite.name + '.');
     } else {
-      say(game, 'Follow the water into the village basin.');
-      finishAtExit(game, 'Fresh water flows into the village basin.');
+      game.finale = { elapsed: 0 };
+      game.player.walking = false;
+      const basin = game.level.basinSurface;
+      game.player.facing = facingDirection(basin.x-game.player.x, basin.y-game.player.y);
+      game.pulse = 0;
+      say(game, 'Fresh water flows into the village basin.');
     }
   }
 }
 
+function facingDirection(dx, dy) {
+  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+}
+
 export function stepGame(game, dx = 0, dy = 0, dt = 0, pulsePressed = false) {
   if (game.finished || !Number.isFinite(dt) || dt < 0) return game;
+  if (game.finale) {
+    advanceFinale(game, dt);
+    return game;
+  }
   if (pulsePressed && game.cooldown === 0) pulseLantern(game);
   const magnitude = Math.hypot(dx, dy);
   if (magnitude > 1) { dx /= magnitude; dy /= magnitude; }
   if (magnitude > 0) {
-    game.player.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    game.player.facing = facingDirection(dx,dy);
   } else game.player.walking = false;
   // Short physics slices keep mist contact and cornering consistent on slower devices.
   const steps = Math.ceil(dt * 60);
@@ -246,7 +286,13 @@ export function stepGame(game, dx = 0, dy = 0, dt = 0, pulsePressed = false) {
     player.walking = Math.abs(x - player.x) + Math.abs(y - player.y) > 0.001;
     if (game.chapter === 1) updateCubs(game, slice);
     else if (game.chapter === 2) updateSketch(game, slice);
-    else updateWater(game, slice);
+    else {
+      updateWater(game, slice);
+      if (game.finale) {
+        advanceFinale(game, (steps - i - 1) * slice);
+        break;
+      }
+    }
   }
   return game;
 }
@@ -261,7 +307,10 @@ function nearestCub(game, status) {
 }
 
 export function objective(game) {
-  if (game.flow) return { x: game.flow.x, y: game.flow.y, label: 'Follow the water' };
+  if (game.flow) {
+    const label = game.flow.segment === game.level.waterPaths.length - 1 ? 'Walk the water home' : 'Follow the water';
+    return { x: game.flow.x, y: game.flow.y, label };
+  }
   if (game.chapter !== 1) {
     const destination = game.sites[game.progress] || game.level.exit;
     return { x: destination.x, y: destination.y, label: destination.name };
@@ -276,24 +325,25 @@ export function objective(game) {
 export function chapterHint(game) {
   const goal = objective(game);
   if (game.chapter === 1) {
-    const canCall = game.cubs.some(c => (c.status === 'lost' || c.status === 'scared')
-      && distance(c, game.player) <= LANTERN_RADIUS);
+    const canCall = game.cubs.some(cub => canCallCub(game.player, cub));
     if (canCall) return 'Shine your lantern to call the cub';
     if (goal.label === 'Village home') return 'Guide the cubs home';
     if (goal.label === 'Call back the cub' || game.finished) return goal.label;
     return 'Find a cub · ' + goal.label;
   }
   if (game.flow) {
+    if (game.flow.segment === game.level.waterPaths.length - 1) return goal.label;
     return distance(game.player, game.flow) > WATER_FOLLOW_RADIUS
       ? 'Catch up to the water' : 'Walk beside the water';
   }
+  if (game.finale) return 'Fresh water reaches the basin';
   const site = game.sites[game.progress];
   if (!site) return game.chapter === 2 ? 'Reach the ridge shelter' : 'Return to the village basin';
   if (site.status === 'studying') return 'Stay close while Maya sketches';
   if (game.chapter === 2) {
-    return distance(game.player, site) <= STUDY_RADIUS ? 'Shine to sketch ' + site.name : 'Find ' + site.name;
+    return withinSiteReach(game, site) ? 'Sketch ' + site.name : 'Find ' + site.name;
   }
-  return distance(game.player, site) <= OUTLET_RADIUS ? 'Shine to open ' + site.name : 'Reach ' + site.name;
+  return withinSiteReach(game, site) ? 'Open ' + site.name : 'Reach ' + site.name;
 }
 
 export function waypoint(game) {

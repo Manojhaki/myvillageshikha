@@ -1,0 +1,622 @@
+import { HOME, HEARTH, CEDAR_TRUNK, LANDMARKS, ROUTES } from './chapters.js';
+import { groundHeight } from './terrace-camera.js';
+
+const tau = Math.PI * 2;
+const mix = (a, b, t) => a + (b - a) * t;
+const point = (x, y, lift = 0) => [x, y, groundHeight(x, y) + lift];
+const noise = n => {
+  const value = Math.sin(n * 127.1 + 31.73) * 43758.5453;
+  return value - Math.floor(value);
+};
+const color = (hex, delta) => {
+  const value = parseInt(hex.slice(1), 16);
+  const channel = shift => Math.max(0, Math.min(255, Math.round(((value >> shift) & 255) + delta)));
+  return '#' + ((1 << 24) + (channel(16) << 16) + (channel(8) << 8) + channel(0)).toString(16).slice(1);
+};
+const land = ['#486853', '#54765a', '#496f57', '#3d6254', '#5e7959'];
+const slate = ['#646f69', '#727c70', '#69746e', '#566561', '#7e8575'];
+const stone = ['#776f5c', '#8a816b', '#817b68', '#6a6b5c', '#8f8772'];
+const flags = ['#bd7551', '#c8b47c', '#59898b', '#bd9251', '#68947a'];
+const pick = (palette, seed) => palette[Math.floor(noise(seed) * palette.length)];
+
+function face(faces, points, color, layer = 0) {
+  faces.push({ points, color, layer });
+}
+
+function disk(ground, x, y, rx, ry, shade, layer, seed = 0, rough = .07) {
+  const rim = [];
+  const count = rx > 45 ? 22 : 12;
+  for (let i = 0; i < count; i++) {
+    const angle = i * tau / count, scale = 1 + (noise(i + seed) - .5) * rough;
+    rim.push(point(x + Math.cos(angle) * rx * scale, y + Math.sin(angle) * ry * scale, layer * .38));
+  }
+  const center = point(x, y, layer * .38);
+  for (let i = 0; i < rim.length; i++) {
+    face(ground, [center, rim[i], rim[(i + 1) % rim.length]], shade, layer);
+  }
+}
+
+function terrain(ground) {
+  const nx = 25, ny = 18, rows = [];
+  for (let j = 0; j <= ny; j++) {
+    const row = [];
+    for (let i = 0; i <= nx; i++) {
+      const n = i * 32 + j;
+      const x = -320 + i * 86 + (noise(n) - .5) * 22;
+      const y = -213 + j * 78 + (noise(n + 311) - .5) * 21;
+      row.push(point(x, y));
+    }
+    rows.push(row);
+  }
+  // The valley folds away at the sides. Its soft silhouette spans well beyond
+  // any reachable camera position, including the high terrace at Cedar Hollow.
+  for(const [i,row] of rows.entries()) {
+    const west=row[0],east=row.at(-1);
+    const extend=(p,sign,step)=>{
+      const x=p[0]+sign*[270,650,1250][step],y=p[1]+Math.sin(i*.65+step)*21;
+      return [x,y,p[2]-[12,40,93][step]+Math.sin(i*.48+step)*[26,46,65][step]];
+    };
+    row.unshift(extend(west,-1,2),extend(west,-1,1),extend(west,-1,0));
+    row.push(extend(east,1,0),extend(east,1,1),extend(east,1,2));
+  }
+  const near=rows[0];
+  rows.unshift(near.map(([x,y,z])=>[x,y-264+Math.sin(x/142)*49,z-121+Math.sin(x/172)*37]),
+    near.map(([x,y,z])=>[x,y-101+Math.sin(x/208)*31,z-35+Math.cos(x/123)*22]));
+  for (let j = 0; j < rows.length-1; j++) {
+    for (let i = 0; i < rows[j].length-1; i++) {
+      const a = rows[j][i], b = rows[j][i + 1], c = rows[j + 1][i], d = rows[j + 1][i + 1];
+      const n = i * 31 + j, [x,y] = a;
+      const field = Math.sin(x / 240 + y / 190) * .62 + Math.cos(x / 146 - y / 229) * .35;
+      const paletteIndex = Math.min(4, Math.floor((field + 1) * 2.5));
+      const distant=y < -150 || x < -320 || x>1810;
+      const base = distant ? color('#617e73',field*5) : color(land[Math.max(0,paletteIndex)],y<65?3:0);
+      const triangles = (i + j) % 2 ? [[a,b,c],[b,d,c]] : [[a,b,d],[a,d,c]];
+      triangles.forEach((tri,k) => face(ground, tri, color(base, (noise(n + k * 539) - .5) * 6)));
+    }
+  }
+}
+
+function roundCorners(path) {
+  const centers=[path[0]];
+  for(let i=1;i<path.length-1;i++) {
+    const a=path[i-1],b=path[i],c=path[i+1];
+    centers.push({x:mix(b.x,a.x,.19),y:mix(b.y,a.y,.19)},
+      {x:mix(b.x,c.x,.19),y:mix(b.y,c.y,.19)});
+  }
+  return [...centers,path.at(-1)];
+}
+
+// Continuous mitered ribbons keep the dirt, verge and stream banks joined at bends.
+function ribbonNodes(path, step) {
+  const centers = [];
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i];
+    const count = Math.ceil(Math.hypot(b.x-a.x, b.y-a.y) / step);
+    for (let j = 0; j < count; j++) centers.push([mix(a.x,b.x,j/count), mix(a.y,b.y,j/count)]);
+  }
+  centers.push([path.at(-1).x, path.at(-1).y]);
+  const normals = centers.slice(1).map(([x,y],i) => {
+    const dx = x - centers[i][0], dy = y - centers[i][1], length = Math.hypot(dx,dy);
+    return [-dy/length, dx/length];
+  });
+  return centers.map(([x,y],i) => {
+    const a = normals[Math.max(0,i-1)], b = normals[Math.min(normals.length-1,i)];
+    const divisor = Math.max(.86, 1 + a[0]*b[0] + a[1]*b[1]);
+    const nx = (a[0]+b[0])/divisor, ny = (a[1]+b[1])/divisor;
+    return { x,y, nx,ny, at: (offset,lift) => point(x + nx*offset, y + ny*offset, lift) };
+  });
+}
+
+function band(ground, nodes, offsets, shade, layer, grain = 0) {
+  const edges = nodes.map((node,i) => offsets(i).map(w => node.at(w, layer * .38)));
+  for (let i = 1; i < edges.length; i++) {
+    face(ground,[edges[i-1][0],edges[i][0],edges[i][1],edges[i-1][1]],
+      color(shade, (noise(i * 2.31) - .5)*grain),layer);
+  }
+}
+
+function paths(ground) {
+  const dirt = '#ab9067', verge = '#858667';
+  for (const [index,path] of ROUTES.entries()) {
+    const nodes = ribbonNodes(roundCorners(path),34);
+    const width = i => 35 + Math.sin(i * .53 + index) * 3;
+    band(ground,nodes,i=>[-width(i)-7-noise(i)*4,width(i)+8+noise(i+4)*3],verge,2,4);
+    band(ground,nodes,i=>[-width(i)+noise(i)*3,width(i)-noise(i+4)*3],dirt,3,2);
+    for (let i = 1; i < nodes.length-1; i++) {
+      const n = index*83+i, node = nodes[i];
+      const length = 4 + noise(n + 3)*9, edge = (noise(n)*2-1)*29;
+      const [x,y] = node.at(edge,0), dx = node.ny * length, dy = -node.nx * length;
+      face(ground,[point(x-dx,y-dy,1.8),point(x+dx*.3-node.nx*2.2,y+dy*.3-node.ny*2.2,1.8),
+        point(x+dx,y+dy,1.8),point(x-dx*.4+node.nx*1.7,y-dy*.4+node.ny*1.7,1.8)],
+        pick(['#bb9f75','#998461','#c3aa80'],n),4);
+    }
+  }
+  [HOME,...LANDMARKS].forEach(({x,y},i) => {
+    const r = i === 0 ? 74 : 62;
+    disk(ground,x,y,r+5,r-2,verge,2,i,.22);
+    disk(ground,x,y,r-2,r-10,dirt,3,i,.21);
+  });
+  // A shallow glacial runnel passes beneath the bridge then pools in the inner meadow.
+  const stream = [[1036,-200],[1050,-50],[1012,72],[994,132],[973,192],
+    [955,244],[921,287],[910,328],[876,365],[867,389]].map(([x,y])=>({x,y}));
+  const nodes = ribbonNodes(stream,40);
+  band(ground,nodes,i=>[-15-Math.sin(i*.9)*3,17],'#526e69',1,6);
+  band(ground,nodes,i=>[-10-Math.sin(i*.9)*2,11],'#739e9b',2,4);
+  for (let i=1;i<nodes.length-1;i+=3) {
+    const a=nodes[i], b=nodes[i+1];
+    face(ground,[a.at(-4,.95),a.at(-2,.95),b.at(1,.95),b.at(.4,.95)],'#9eb7a7',2);
+  }
+  disk(ground,865,389,26,19,'#71948a',2,97);
+}
+
+function ring(x, y, z, rx, ry, count, seed, angle = 0, rough = 0) {
+  return Array.from({length:count},(_,i)=>{
+    const a = angle+i*tau/count, r=1+rough*(noise(seed+i)-.5);
+    return [x+Math.cos(a)*rx*r,y+Math.sin(a)*ry*r,z];
+  });
+}
+
+// A left-facing plane catches the last of the sky. The clay, foliage and slate
+// keep their own hues even on their shadow sides.
+function sides(props, lower, upper, shade, contrast = 12) {
+  for (let i=0;i<lower.length;i++) {
+    const j=(i+1)%lower.length;
+    const dx=lower[j][0]-lower[i][0], dy=lower[j][1]-lower[i][1];
+    const light=(-dy*.85+dx*.4)/Math.max(.01,Math.hypot(dx,dy));
+    face(props,[lower[i],lower[j],upper[j],upper[i]],color(shade,light*contrast));
+  }
+}
+
+function plinth(props,x,y,z,rx,ry,height,shade,taper=1,count=4,angle=Math.PI/4) {
+  const bottom=ring(x,y,z,rx,ry,count,0,angle);
+  const top=ring(x,y,z+height,rx*taper,ry*taper,count,0,angle);
+  sides(props,bottom,top,shade);
+  face(props,top,color(shade,14));
+}
+
+function timber(props, a, b, radius, shade) {
+  // Two crossed quadrilaterals give thin rails and poles visible volume from every angle.
+  const dx=b[0]-a[0], dy=b[1]-a[1], dz=b[2]-a[2], flat=Math.hypot(dx,dy);
+  const normal=flat>.01?[-dy/flat,dx/flat,0]:[1,0,0];
+  const length=Math.hypot(dx,dy,dz);
+  const other=[-dz*normal[1]/length,dz*normal[0]/length,(dx*normal[1]-dy*normal[0])/length];
+  for (const [i,axis] of [normal,other].entries()) {
+    const offset=(p,r)=>p.map((v,k)=>v+r*axis[k]);
+    face(props,[offset(a,radius),offset(b,radius),offset(b,-radius),offset(a,-radius)],
+      i?color(shade,-7):shade);
+  }
+}
+
+function boulder(props,x,y,size,seed,shade) {
+  const z=groundHeight(x,y), angle=noise(seed)*tau;
+  const base=ring(x,y,z-2,size,size*.73,5,seed,angle,.22);
+  const top=ring(x-size*.14,y-size*.12,z+size*.60,size*.70,size*.46,5,seed,angle,.24);
+  sides(props,base,top,shade,12);
+  face(props,top,color(shade,15));
+}
+
+function mark(ground,x,y,rx,ry,angle,shade,layer,seed) {
+  const ca=Math.cos(angle),sa=Math.sin(angle),rim=[];
+  for(let i=0;i<7;i++) {
+    const theta=tau*i/7, r=1+(noise(seed+i)-.5)*.25;
+    const u=Math.cos(theta)*rx*r,v=Math.sin(theta)*ry*r;
+    rim.push(point(x+u*ca-v*sa,y+u*sa+v*ca,layer*.42));
+  }
+  face(ground,rim,shade,layer);
+}
+
+function crown(props,x,y,z,width,depth,height,angle,shade,seed) {
+  const rim=ring(x,y,z,width,depth,5,seed,angle,.4);
+  const tip=[x-width*.23,y-depth*.08,z+height];
+  for(let j=0;j<rim.length;j++) {
+    const k=(j+1)%rim.length;
+    const west=(x-(rim[j][0]+rim[k][0])*.5)/width;
+    face(props,[rim[j],rim[k],tip],color(shade,west*11+(j%2)*3));
+  }
+}
+
+function cedar(props,x,y,height,seed,shade) {
+  const z=groundHeight(x,y), a=noise(seed)*tau, lean=(noise(seed+2)-.5)*height*.09;
+  const trunk=ring(x,y,z-1,height*.048,height*.046,4,seed,a);
+  const trunkTop=ring(x+lean*.25,y,z+height*.55,height*.028,height*.025,4,seed,a);
+  sides(props,trunk,trunkTop,'#635744',10);
+  for (const [tier,[base,tip,spread]] of [[.25,.65,.31],[.46,.84,.262],[.66,1,.19]].entries()) {
+    const cx=x+lean*(base+.15), cy=y+(noise(seed+tier)-.5)*height*.035;
+    const rim=ring(cx,cy,z+base*height,height*spread,height*spread*.88,5,
+      seed+tier*7,a+tier*.35,.34);
+    const peak=[x+lean*tip,cy-height*.025,z+height*tip];
+    rim.forEach((p,i)=>{
+      p[2]+=(noise(seed+i+tier*9)-.5)*height*.077;
+    });
+    for (let i=0;i<rim.length;i++) {
+      const j=(i+1)%rim.length, west=(cx-(rim[i][0]+rim[j][0])*.5)/(height*spread);
+      face(props,[rim[i],rim[j],peak],color(shade,west*9+tier*4+(noise(seed+i*9)-.5)*4));
+    }
+  }
+  // Deodar branches reach sideways in irregular shelves. The exposed warm
+  // elbows and little drooping fans break the cone silhouette against the sky.
+  const branchCount=height>70?5:3;
+  for(let i=0;i<branchCount;i++) {
+    const angle=a+i*2.67, f=.22+i*.095, reach=height*(.38-i*.025)*(.86+.28*noise(seed+i*6));
+    const dx=Math.cos(angle)*reach,dy=Math.sin(angle)*reach*.84;
+    const joint=[x+dx*.54,y+dy*.55,z+height*f-.025*height];
+    const tip=[x+dx,y+dy,z+height*(f+.045)];
+    const base=[x+lean*f,y,z+height*f];
+    face(props,[[base[0],base[1],base[2]-height*.018],joint,tip,
+      [base[0],base[1],base[2]+height*.018]],'#77644b');
+    crown(props,tip[0],tip[1],tip[2],height*(.19-i*.011),height*.13,
+      height*(.112-i*.008),angle,color(shade,i*2+7),seed+i*13);
+  }
+}
+
+function distanceToPath(x,y) {
+  let nearest=Infinity;
+  for (const path of ROUTES) for (let i=1;i<path.length;i++) {
+    const a=path[i-1],b=path[i],dx=b.x-a.x,dy=b.y-a.y;
+    const t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy)));
+    nearest=Math.min(nearest,Math.hypot(x-a.x-t*dx,y-a.y-t*dy));
+  }
+  return nearest;
+}
+
+function forest(ground,props) {
+  // The tall cedars bracket the runner's eyeline. The foreground stays clear where
+  // the route bends directly north or overlaps itself.
+  const groves=[
+    [136,442,107],[181,392,96],[252,337,109],[184,548,86],[386,316,89],
+    [475,209,71],[652,128,83],[809,105,65],[1110,114,74],[1305,238,87],
+    [1336,401,91],[1415,478,84],[1396,597,88],[1253,711,76],[1104,865,70],
+    [923,919,48],[620,932,49],[348,850,80],[252,744,77],[152,660,78],
+    [548,635,64],[689,385,58],[1000,567,60],[1307,81,62],[1525,840,100],
+  ];
+  let serial=0;
+  for (const [cx,cy,size] of groves) {
+    const count=cy>890?1:2+(noise(cx)>.56?1:0);
+    for (let i=0;i<count;i++) {
+      const seed=261+(++serial)*1.87;
+      const x=cx+(i===0?0:(noise(seed)-.5)*83),y=cy+(i===0?0:(noise(seed+3)-.5)*68);
+      if (distanceToPath(x,y)<72) continue;
+      const shade=pick(y<220?['#52736c','#52766f','#4a6a65']:['#294f48','#365b4d','#3b6152','#315544'],seed);
+      const height=size*(i===0?1:.55+noise(seed+1)*.3);
+      mark(ground,x+height*.11,y+height*.08,height*.36,height*.18,.28,'#3e604c',1,seed);
+      cedar(props,x,y,height,seed,shade);
+    }
+  }
+}
+
+function tuft(props,x,y,size,seed,bloom=false) {
+  const z=groundHeight(x,y)-.3;
+  const palette=noise(seed)>.57 ? ['#a39863','#c5aa72','#9a8e5d','#d2b780']
+    : ['#74835a','#889362','#697c52','#a8ab70'];
+  for(let i=0;i<4;i++) {
+    const s=seed+i*7.2, lean=(noise(s+2)-.5)*size, w=size*(.105+noise(s)*.11);
+    const bx=x+(noise(s+1)-.5)*size*.76, by=y+(noise(s+4)-.5)*size*.56;
+    const tip=[bx+lean,by+(noise(s+3)-.5)*size*.32,z+size*(.45+noise(s+19)*.72)];
+    face(props,[[bx-w,by,z],[bx+w,by+.4,z],tip],pick(palette,s+1));
+  }
+  if(bloom) {
+    for(let i=0;i<3;i++) {
+      const bx=x+(i-1)*size*.4,by=y+(i%2)*size*.32,h=size*(.7+noise(seed+i)*.44);
+      const [ex,ey,ez]=[bx+size*.19,by,z+h];
+      face(props,[[bx-.53,by,z],[bx+.53,by,z],[ex+.33,ey,ez],[ex-.33,ey,ez]],'#647954');
+      const r=size*.18;
+      face(props,[[ex-r,ey,ez],[ex,ey-.45,ez+r*.8],[ex+r,ey,ez],[ex,ey+.17,ez-r*.7]],
+        i%2===0?'#ded7a3':'#c9ac72');
+    }
+  }
+}
+
+function verges(ground,props) {
+  ROUTES.forEach((path,route)=>{
+    const nodes=ribbonNodes(roundCorners(path),24);
+    for(let i=1;i<nodes.length-1;i++) {
+      const n=route*251+i*2.69, node=nodes[i], angle=Math.atan2(-node.nx,node.ny);
+      const side=noise(n)> .49?1:-1;
+      const [x,y]=node.at(side*(38+noise(n+18)*15),0);
+      // Crossroads open up where trails meet; leave the overlapping approaches bare.
+      if(distanceToPath(x,y)<31||[HOME,...LANDMARKS].some(p=>Math.hypot(x-p.x,y-p.y)<52))continue;
+      mark(ground,x,y,7+noise(n+3)*8,2.8+noise(n+6)*3.1,angle,
+        pick(['#97906a','#96936c','#898b65','#a19874'],n+14),3,n);
+      if(noise(n+5)>.18)tuft(props,x,y,6+noise(n+7)*7,n,noise(n+1)>.84);
+      if(noise(n+12)>.57) {
+        const [cx,cy]=node.at(side*(51+noise(n)*17),0);
+        tuft(props,cx+node.ny*6,cy-node.nx*6,7+noise(n+45)*6,n+31);
+      }
+      if(noise(n+26)>.64) {
+        const [sx,sy]=node.at(side*(26+noise(n+8)*8),0);
+        mark(ground,sx,sy,2.6+noise(n+40)*3.4,1.2+noise(n+7)*1.6,angle+.4,
+          pick(['#bcaa83','#90856e','#cfb894'],n),4,n+1);
+      }
+    }
+  });
+  for(const [i,spot] of [HOME,...LANDMARKS].entries()) {
+    const rim=i===0?71:62;
+    for(let k=0;k<23;k++) {
+      const seed=spot.x+k*4.71,a=(k+noise(seed)*.7)*tau/23,r=rim*(.89+noise(seed+10)*.18);
+      const x=spot.x+Math.cos(a)*r,y=spot.y+Math.sin(a)*r*.9;
+      if(distanceToPath(x,y)<37)continue;
+      mark(ground,x,y,8+noise(seed+9)*8,3+noise(seed+13)*3,a+Math.PI*.5,
+        pick(['#939169','#a09871','#8c8b65'],seed),3,seed);
+      tuft(props,x,y,7+noise(seed)*7,seed,k%4===0);
+    }
+  }
+}
+
+function terraceFields(props) {
+  // The contour banks are irregular dry-stone lips with a narrow planted bed
+  // behind each one. Keep them out of the walkable aprons around the paths.
+  const fields = [
+    [563,868,551,4,18,11], [36,241,601,5,22,9], [359,577,564,3,15,7],
+    [1046,1298,812,4,20,12], [1310,1542,527,5,18,13], [388,623,103,3,19,6],
+    [834,1041,73,4,17,12], [54,312,183,4,21,8], [603,854,933,3,19,8],
+  ];
+  const crops=['#6d815f','#72896b','#647f65','#788a64'];
+  fields.forEach(([x0,x1,y0,rows,gap,bend],j)=>{
+    for (let row=0;row<rows;row++) {
+      const nodes=Array.from({length:7},(_,k)=>{
+        const t=k/6, x=mix(x0,x1,t)+Math.sin(row*.46+t*2)*5;
+        return {x, y:y0+row*gap+Math.sin(t*4.1+j)*bend+Math.sin(t*7+row*.25)*3};
+      });
+      const h=Math.max(4,gap*.42), crop=crops[(row+j)%crops.length];
+      for (let i=1;i<nodes.length;i++) {
+        const a=nodes[i-1],b=nodes[i];
+        if(Math.min(distanceToPath(a.x,a.y),distanceToPath(b.x,b.y))<65)continue;
+        const topA=point(a.x,a.y,h),topB=point(b.x,b.y,h);
+        const backA=point(a.x,a.y-gap*.72,2),backB=point(b.x,b.y-gap*.72,2);
+        face(props,[backA,backB,topB,topA],color(crop,noise(i+j)*4));
+        face(props,[point(a.x,a.y+.6,-1),point(b.x,b.y+.6,-1),topB,topA],
+          pick(['#646c56','#536756','#69725a'],i+row));
+        // One contour line through the field catches the low evening sun.
+        if(row%2===0)face(props,[point(a.x,a.y-gap*.33,h*.75),point(b.x,b.y-gap*.33,h*.75),
+          point(b.x,b.y-gap*.24,h*.86),point(a.x,a.y-gap*.24,h*.86)],'#869475');
+      }
+    }
+  });
+}
+
+function drystone(props,path,height=19,width=9) {
+  const nodes=ribbonNodes(path.map(([x,y])=>({x,y})),27);
+  for(let row=0;row<2;row++) {
+    const rowNodes=row===0?nodes:[nodes[0],...nodes.slice(1).map((b,i)=>{
+      const a=nodes[i];
+      return {x:mix(a.x,b.x,.52), y:mix(a.y,b.y,.52), nx:(a.nx+b.nx)/2, ny:(a.ny+b.ny)/2};
+    }),nodes.at(-1)];
+    for(let i=1;i<rowNodes.length;i++) {
+      const a=rowNodes[i-1],b=rowNodes[i], dx=b.x-a.x,dy=b.y-a.y;
+      const h=height*.5, zbase=row*h-1, wobble=(noise(a.x+i)-.5)*2.8;
+      const block=(node,f,t,lift)=>point(node.x+node.nx*width*f+dx*t,node.y+node.ny*width*f+dy*t,zbase+lift);
+      const foot=[block(a,-.86,.012,0),block(b,-.86,-.012,0),block(b,1,-.012,0),block(a,1,.012,0)];
+      const lid=[block(a,-.74,.025,h+.6),block(b,-.74,-.025,h+wobble),
+        block(b,.89,-.025,h+wobble),block(a,.89,.025,h+.6)];
+      const base=pick(slate,i*2.78+row*7+a.y);
+      // Three exposed sides matter even for a wall that curves back on itself.
+      for (const k of [1,2,3]) {
+        const n=(k+1)%4;
+        face(props,[foot[k],foot[n],lid[n],lid[k]],color(base,k===2?-4:-13));
+      }
+      face(props,lid,row===1?color(base,17):color(base,8));
+    }
+  }
+}
+
+function house(props,x,y,w,d,h,angle,seed,walls,roof) {
+  const z=groundHeight(x,y), ca=Math.cos(angle),sa=Math.sin(angle);
+  const p=(u,v,up)=>[x+u*ca-v*sa,y+u*sa+v*ca,z+up];
+  const loop=(sx,sy,up)=>[p(-sx,-sy,up),p(sx,-sy,up),p(sx,sy,up),p(-sx,sy,up)];
+  const ground=loop(w/2,d/2,-6), foundation=loop(w/2,d/2,6);
+  sides(props,ground,foundation,'#777468');
+  const plate=loop(w/2,d/2,h),front=d/2;
+  const wallsStart=props.length;
+  sides(props,foundation,plate,walls,12);
+  // Ochre plaster, dark structural timber and little amber window panes.
+  const f=(u,v)=>p(u,front+.55,v);
+  const facadeStart=props.length;
+  face(props,[f(-w/2,6),f(w/2,6),f(w/2,9),f(-w/2,9)],'#b77b53');
+  const door=-w*.19,dw=w*.15;
+  face(props,[f(door-dw/2,6),f(door+dw/2,6),f(door+dw/2,h*.73),f(door-dw/2,h*.73)],'#4b4841');
+  face(props,[f(door-dw/2+1,7),f(door-dw*.2,7),f(door-dw*.2,h*.68),f(door-dw/2+1,h*.68)],'#80634a');
+  for (const u of [-w*.37,w*.19,w*.36]) {
+    const rw=w*.047,lo=h*.44,hi=h*.72;
+    face(props,[f(u-rw-1,lo-1),f(u+rw+1,lo-1),f(u+rw+1,hi+1),f(u-rw-1,hi+1)],'#554537');
+    face(props,[p(u-rw,front+.8,lo),p(u+rw,front+.8,lo),p(u+rw,front+.8,hi),p(u-rw,front+.8,hi)],
+      seed%2?'#f0bf79':'#ccb17c');
+    face(props,[p(u-.6,front+.95,lo),p(u+.6,front+.95,lo),p(u+.6,front+.95,hi),p(u-.6,front+.95,hi)],'#73583d');
+    face(props,[p(u-rw-1.2,front+1.3,lo),p(u+rw+1.2,front+1.3,lo),
+      p(u+rw+1.2,front+1.3,lo-1.4),p(u-rw-1.2,front+1.3,lo-1.4)],'#6d5543');
+  }
+  for(const u of [-w*.47,w*.47])face(props,[f(u-1,6),f(u+1,6),f(u+1,h),f(u-1,h)],'#826b51');
+  face(props,[f(-w/2,h*.82),f(w/2,h*.82),f(w/2,h*.86),f(-w/2,h*.86)],'#927453');
+  // The software painter groups inlaid trim with the facade it is painted on.
+  // The GL path uses the physical millimetre offsets for these same details.
+  props[wallsStart+2].sortAt=p(0,front,(h+6)/2);
+  for(let i=facadeStart;i<props.length;i++)props[i].sortAt=p(0,front+1+(i-facadeStart)*.02,(h+6)/2);
+  const peak=h+d*.37;
+  const roofX=w*.5+7, roofY=d*.5+7;
+  face(props,[p(-w/2,-d/2,h),p(-w/2,0,peak-1),p(-w/2,d/2,h)],color(walls,-7));
+  for(const side of [-1,1]) {
+    const eave=h-2, ridge=peak+1;
+    const top=[p(-roofX,0,ridge),p(roofX,0,ridge),p(roofX,side*roofY,eave),p(-roofX,side*roofY,eave)];
+    face(props,top,color(roof,side<0?5:-2));
+    face(props,[top[3],top[2],p(roofX,side*roofY,eave-2),p(-roofX,side*roofY,eave-2)],'#494b44');
+    for(const t of [.38,.72]) {
+      const zt=mix(ridge,eave,t)+.45,v=side*roofY*t;
+      face(props,[p(-roofX,v,zt),p(roofX,v,zt),p(roofX,v+side,mix(ridge,eave,t+1/roofY)+.45),
+        p(-roofX,v+side,mix(ridge,eave,t+1/roofY)+.45)],color(roof,side<0?10:7));
+    }
+    for(let row=0;row<3;row++) {
+      const v0=row/3, v1=(row+1)/3;
+      for(let k=1;k<6;k++) {
+        const u=mix(-roofX,roofX,(k+(row%2)*.38)/6),raise=.55;
+        face(props,[p(u,side*roofY*v0,mix(ridge,eave,v0)+raise),p(u+.8,side*roofY*v0,mix(ridge,eave,v0)+raise),
+          p(u+1.2,side*roofY*v1,mix(ridge,eave,v1)+raise),p(u+.35,side*roofY*v1,mix(ridge,eave,v1)+raise)],
+          color(roof,side===1?-7:-4));
+      }
+    }
+  }
+  timber(props,p(-roofX-1,0,peak+1.2),p(roofX+1,0,peak+1.2),1.45,color(roof,16));
+  face(props,[p(w/2,-d/2,h),p(w/2,d/2,h),p(w/2,0,peak-1)],color(walls,-16));
+  const chimney=p(w*.33,-d*.21,peak-5);
+  plinth(props,chimney[0],chimney[1],chimney[2],4,4,11,'#817768',.94);
+  const step=p(door,front+3,4);
+  plinth(props,step[0],step[1],step[2],dw*.88,5,1.7,'#a79d82',1);
+  if(seed===1) {
+    // A little timber porch casts its own shade across the main doorway.
+    const awning=17, rafters=[door-16,door+16], high=h*.78,low=h*.66;
+    for (const u of rafters) {
+      timber(props,p(u,front+awning-1,2),p(u,front+awning-1,low),1.15,'#75583e');
+      timber(props,p(u,front+awning-1,low-6),p(u,front+awning-6,low),.8,'#8d6d49');
+    }
+    for(let k=0;k<7;k++) {
+      const u=door-19+k*38/7,un=u+38/7;
+      face(props,[p(u,front,high),p(un,front,high),p(un,front+awning,low),p(u,front+awning,low)],
+        pick(['#ad8055','#9a734f','#b28a5d','#a77e53'],k+6));
+    }
+    timber(props,p(door-19,front+awning,low),p(door+19,front+awning,low),1.25,'#6e573e');
+  }
+}
+
+function village(ground,props) {
+  house(props,802,697,91,50,42,.05,1,'#c4a783','#587171');
+  house(props,673,697,64,42,31,-.15,2,'#c0ab8b','#6f6c60');
+  house(props,905,721,50,35,26,.18,3,'#ad9274','#6a7977');
+  house(props,520,106,50,31,28,.14,4,'#a6a38d','#677c77');
+  house(props,570,94,41,35,26,-.13,5,'#a7a18a','#68796e');
+  flagLine(props,[point(705,720),point(753,712),point(789,725)],24);
+  drystone(props,[[612,747],[627,753],[650,752],[673,747]],11,5.5);
+  drystone(props,[[839,751],[864,748],[886,743],[909,748]],12,5);
+  disk(ground,HEARTH.x,HEARTH.y,16,14,'#6a6254',4,15);
+  for(let i=0;i<8;i++) {
+    const a=i*tau/8;
+    boulder(props,HEARTH.x+Math.cos(a)*13,HEARTH.y+Math.sin(a)*10,5+noise(i)*1.6,i,stone[i%stone.length]);
+  }
+  timber(props,point(HEARTH.x-5,HEARTH.y-4,3),point(HEARTH.x+7,HEARTH.y+3,5),2,'#644d39');
+  timber(props,point(HEARTH.x-5,HEARTH.y+5,4),point(HEARTH.x+5,HEARTH.y-5,4),2,'#75533b');
+  // Irregular courtyard flagstones give the doorstep its own surface.
+  for(let row=0;row<3;row++)for(let i=0;i<7;i++) {
+    const seed=i+row*23, x=HOME.x-44+i*12+(row%2)*5, y=HOME.y-51+row*9+noise(seed)*3;
+    const rx=6+noise(seed+9)*3;
+    mark(ground,x,y,rx,3.8+noise(seed+5)*2,noise(seed+33)*.28,
+      pick(['#b09b78','#bba584','#a29373','#c2af8b'],seed+1),4,seed);
+  }
+  // The little courtyard retains evidence of the household between rescues.
+  for(const [px,py,r] of [[755,725,4.2],[748,724,5],[712,724,3.5]]) {
+    const z=groundHeight(px,py);
+    plinth(props,px,py,z, r*.7,r*.7,r,'#997356',1.45,7);
+    plinth(props,px,py,z+r,r,r,r*.7,'#b17e5b',.69,7);
+  }
+}
+
+function bridge(ground,props) {
+  const {x,y}=LANDMARKS[1];
+  const dx=.961,dy=.277;
+  const p=(along,across,h)=>point(x+along*dx-across*dy,y+along*dy+across*dx,h);
+  const deck=along=>3.3+2.1*(1-Math.min(1,(along/57)**2));
+  const sx=56, sy=43;
+  for (let i=0;i<12;i++) {
+    const a=mix(-sx,sx,i/12), b=mix(-sx,sx,(i+1)/12);
+    const slab=[p(a,-sy,deck(a)),p(b,-sy,deck(b)),p(b,sy,deck(b)),p(a,sy,deck(a))];
+    face(ground,slab,pick(['#b1ab93','#9d9e8c','#a9a890','#b8b39a'],i+81),5);
+    face(props,[slab[2],slab[3],p(a,sy,deck(a)-4),p(b,sy,deck(b)-4)],'#858976');
+    if(i%2===0)face(ground,[p(a,-sy,deck(a)+.2),p(a+1,-sy,deck(a+1)+.2),p(a+1,sy,deck(a+1)+.2),p(a,sy,deck(a)+.2)],'#808878',5);
+  }
+  for (const side of [-1,1]) {
+    const sideY=side*(sy-2);
+    for(const i of [-1,0,1]) {
+      const end=p(i*53,sideY,0);
+      plinth(props,end[0],end[1],end[2],5.5,5.5,17,'#868d7f',.9);
+      plinth(props,end[0],end[1],end[2]+17,6.2,6.2,2.9,'#acb3a1',.93);
+    }
+    for(const i of [-1,0]) timber(props,p(i*53,sideY,13),p((i+1)*53,sideY,13),1.55,'#756952');
+  }
+  for(const [u,v,r] of [[-62,-61,8],[65,57,7],[-21,99,9],[24,-97,6]]) {
+    const b=p(u,v,0);
+    boulder(props,b[0],b[1],r,u+v,'#70837c');
+  }
+}
+
+function flagLine(props,poles,height) {
+  for(const [i,p] of poles.entries())timber(props,p,[p[0]-1.5,p[1],p[2]+height+i*2],1.45,'#73614b');
+  for(let j=1;j<poles.length;j++) {
+    const a=poles[j-1],b=poles[j];
+    const flagPoint=(t,lower=0)=>[mix(a[0],b[0],t)-1.5+lower*.11,mix(a[1],b[1],t)+lower*.12,
+      mix(a[2]+height+(j-1)*2,b[2]+height+j*2,t)-Math.sin(Math.PI*t)*5-lower];
+    const count=Math.max(3,Math.round(Math.hypot(a[0]-b[0],a[1]-b[1])/10.5));
+    for(let k=0;k<count;k++) {
+      const t=k/count,next=(k+1)/count;
+      timber(props,flagPoint(t),flagPoint(next),.59,'#837c60');
+      face(props,[flagPoint(mix(t,next,.18)),flagPoint(mix(t,next,.83)),
+        flagPoint(mix(t,next,.77),height*.24+noise(k+j)*2),flagPoint(mix(t,next,.17),height*.21+noise(k)*2)],
+        flags[(k+j)%flags.length]);
+    }
+  }
+}
+
+function meadow(props) {
+  // A small whitewashed wayside shrine sits above the flag line, leaving the
+  // cub's glade open. Its square footing and brass taper are visible from below.
+  const x=1273,y=398,z=groundHeight(x,y);
+  plinth(props,x,y,z-2,21,21,7,'#737a68',1);
+  plinth(props,x,y,z+5,18,18,5,'#bbb79d',1);
+  plinth(props,x,y,z+10,14,14,13,'#ddd1ab',.81);
+  plinth(props,x,y,z+23,11,11,2.8,'#ac7052');
+  plinth(props,x,y,z+25.8,8.5,8.5,6,'#d7c197',.75);
+  plinth(props,x,y,z+31.8,5.5,5.5,10,'#bc995d',.19,6);
+  face(props,[[x-2.7,y+8.9,z+14],[x+2.7,y+8.9,z+14],[x+2.2,y+8.25,z+18.3],
+    [x,y+7.9,z+20],[x-2.2,y+8.25,z+18.3]],'#80634d');
+  flagLine(props,[point(1157,418),point(1216,394),point(1304,422)],34);
+}
+
+function hollow(props) {
+  drystone(props,[[125,430],[158,409],[198,394],[234,389],[266,378],[300,365]],25,10);
+  drystone(props,[[179,523],[198,516],[217,502],[227,489]],16,8);
+  [[119,478,16],[211,373,12],[244,396,9],[172,522,8],[335,371,13],[365,353,7]].forEach(([x,y,r],i)=>
+    boulder(props,x,y,r,i+38,pick(slate,i)));
+  // The cub waits in the open west of this lightning-split cedar. Passing along
+  // y=482 puts the trunk briefly between the camera and Maya at x=316.
+  const {x,y}=CEDAR_TRUNK, z=groundHeight(x,y),a=.34;
+  const roots=ring(x,y,z-2,11.5,9,6,65,a,.16);
+  const knee=ring(x-.5,y,z+12,6.7,6.1,6,65,a,.13);
+  const split=ring(x-2,y+.4,z+37,5,4.2,6,65,a,.13);
+  const broken=ring(x-4,y,z+52,2.9,2.6,6,65,a,.17);
+  broken.forEach((p,i)=>{p[2]+=noise(i)*6-2;});
+  sides(props,roots,knee,'#785c45');
+  sides(props,knee,split,'#83684f');
+  sides(props,split,broken,'#886e55');
+  face(props,broken,'#b2956c');
+  for(const [i,p] of roots.entries()) {
+    const u=(p[0]-x),v=(p[1]-y);
+    face(props,[point(x+u*1.8,y+v*1.65),[p[0]+2,p[1]+.3,p[2]+.4],
+      [knee[i][0],knee[i][1],knee[i][2]+4]],i%2===0?'#796148':'#665840');
+  }
+  timber(props,[x-2,y,z+30],[x+7,y-2,z+44],2.7,'#82694e');
+  timber(props,[x+7,y-2,z+44],[x+14,y-3,z+49],1.6,'#8e7657');
+  crown(props,x+13,y-3,z+49,9,6,6,.3,'#597057',31);
+  face(props,[[x-3.3,y+4,z+29],[x-2.6,y+3.9,z+45],[x-.9,y+4,z+36],
+    [x-.6,y+4.7,z+28]],'#66543e');
+
+  // Worn treads turn with the eastern approach to the clearing. Each low
+  // front lip and irregular top reads as stone while feet stay on the trail.
+  for(let i=0;i<4;i++) {
+    const cx=299+i*10,cy=447-i*6;
+    const tread=(u,v,lift)=>point(cx+u*.51+v*.84,cy+u*.86-v*.54,lift);
+    const lo=-13-noise(i)*5,hi=15+noise(i+2)*5;
+    const top=[tread(lo,0,2.2),tread(mix(lo,hi,.4),-1,2.2),tread(hi,.2,2.2),
+      tread(hi-1.5,4.5,2.3),tread(lo+1.7,5,2.1)];
+    face(props,top,pick(['#b4a384','#a8987f','#a79a7f'],i+10));
+    face(props,[top[4],top[3],tread(hi-1.5,4.7,-.1),tread(lo+1.7,5.2,-.1)],'#857b67');
+  }
+}
+
+export function createTerraceWorld() {
+  const ground=[],props=[];
+  terrain(ground);
+  paths(ground);
+  terraceFields(props);
+  forest(ground,props);
+  verges(ground,props);
+  hollow(props);
+  village(ground,props);
+  bridge(ground,props);
+  meadow(props);
+  return {ground,props};
+}
