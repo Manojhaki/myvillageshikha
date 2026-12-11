@@ -1,5 +1,5 @@
 import { waypoint, PULSE_DURATION } from './trail.js';
-import { createTerraceCamera, groundHeight } from './terrace-camera.js';
+import { createTerraceCamera } from './terrace-camera.js';
 import { createTerraceWorld } from './terrace-world.js';
 import { terraceCues } from './terrace-actors.js';
 import { createTrailCharacters } from './trail-characters.js';
@@ -12,12 +12,27 @@ function smoothstep(low, high, value) {
   return t*t*(3-2*t);
 }
 
-// The distant ridges come from Shikha's existing dusk painting. Only the middle
-// valley enters the shot; the foreground trunks belong to the modeled set.
-function paintSky(ctx, width, height, drift, focusY, painting) {
-  ctx.fillStyle = '#677e81';
+// Crop the distant ridges from Shikha's paintings; the foreground belongs to the modeled set.
+function paintSky(ctx, width, height, drift, focusY, painting, chapter) {
+  const horizon = chapter === 1 ? '#677e81' : chapter === 2 ? '#a4b5a1' : '#8faea8';
+  ctx.fillStyle = horizon;
   ctx.fillRect(0, 0, width, height);
   if (!painting) return;
+
+  if (chapter !== 1) {
+    // Above Aama's terrace roofs, the distant snow range moves with a slower parallax.
+    const span = Math.max(width * 1.22, height * 1.5);
+    const sw = painting.width * .67, sh = painting.height * .24;
+    const band = sh * span / sw;
+    const left = (width - span) / 2 - drift * .045;
+    ctx.drawImage(painting, painting.width * .32, 0, sw, sh, left, 0, span, band);
+    const haze = ctx.createLinearGradient(0, 0, 0, band);
+    haze.addColorStop(0, chapter === 2 ? 'rgba(255,222,166,.13)' : 'rgba(185,218,207,.11)');
+    haze.addColorStop(1, horizon);
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 0, width, band);
+    return;
+  }
 
   const drawWidth = Math.max(width * 1.22, height * 1.26);
   const cropWidth = painting.width * .415;
@@ -39,7 +54,7 @@ function paintSky(ctx, width, height, drift, focusY, painting) {
 
 // The software path uses the same mesh, elevations, lens and actor positions on
 // browsers without WebGL2. Index vertices once so adjacent faces share projections.
-function prepareFaces(world) {
+function prepareFaces(world, groundHeight) {
   const vertices = [], indices = new Map();
   function vertex(point) {
     const key = point.join(' ');
@@ -74,7 +89,9 @@ function prepareFaces(world) {
 }
 
 function drawSoftware(ctx, mesh, camera, actors, frame) {
-  const {width,height,lamp} = frame;
+  const {width,height,lamp,daylight} = frame;
+  const redLight = .84+.12*daylight, greenLight = .89+.08*daylight;
+  const fogColor = [92+45*daylight,117+29*daylight,125+9*daylight];
   const projected = mesh.vertices.map(p => camera.project(...p));
   function projectFaces(faces) {
     const visible = [];
@@ -104,12 +121,15 @@ function drawSoftware(ctx, mesh, camera, actors, frame) {
   function drawFace(job, receivesLamp = true) {
     const {face,points,depth} = job;
     const [x,y,z] = face.center;
-    const dist = Math.hypot(x-lamp.x,y-lamp.y,z-lamp.z);
-    const warmth = receivesLamp ? Math.max(0,1-dist/(85+lamp.pulse*125)) ** 1.7 * (.68+lamp.pulse*.65) : 0;
+    const dist = lamp && receivesLamp ? Math.hypot(x-lamp.x,y-lamp.y,z-lamp.z) : Infinity;
+    const warmth = lamp ? Math.max(0,1-dist/(85+lamp.pulse*125)) ** 1.7 * (.68+lamp.pulse*.65) : 0;
     const fog = clamp((depth-430)/1150,0,.53);
     const [r,g,b] = face.rgb;
     const channel = (n,target,light) => Math.round(clamp(n+(target-n)*fog+light*warmth,0,255));
-    ctx.fillStyle = 'rgb('+channel(r*.84,92,133)+','+channel(g*.89,117,75)+','+channel(b*.97,125,23)+')';
+    const red = channel(r*redLight,fogColor[0],133);
+    const green = channel(g*greenLight,fogColor[1],75);
+    const blue = channel(b*.97,fogColor[2],23);
+    ctx.fillStyle = 'rgb('+red+','+green+','+blue+')';
     ctx.globalAlpha = smoothstep(-195,55,y)*smoothstep(-305,-45,x)*(1-smoothstep(1550,1800,x));
     ctx.beginPath(); ctx.moveTo(points[0].x,points[0].y);
     for (let i=1;i<points.length;i++) ctx.lineTo(points[i].x,points[i].y);
@@ -121,6 +141,10 @@ function drawSoftware(ctx, mesh, camera, actors, frame) {
   const ground = projectFaces(mesh.ground);
   ground.sort((a,b) => a.layer-b.layer || b.depth-a.depth);
   for (const job of ground) drawFace(job,false);
+  // Rills and sketches on the later trails belong under the banks, props and Maya.
+  if (frame.chapter !== 1) {
+    for (const job of actors) if (job.ground) job.draw(ctx);
+  }
   ctx.beginPath();
   for (const outline of mesh.shadows) {
     const points = outline.map(i => projected[i]);
@@ -131,17 +155,19 @@ function drawSoftware(ctx, mesh, camera, actors, frame) {
     ctx.closePath();
   }
   ctx.fillStyle='rgba(17,39,55,.28)'; ctx.fill();
-  const pool = camera.project(lamp.x,lamp.y);
-  const east = camera.project(lamp.x+1,lamp.y), south = camera.project(lamp.x,lamp.y+1);
-  const radius = 63+lamp.pulse*86;
-  ctx.save();
-  ctx.transform(east.x-pool.x,east.y-pool.y,south.x-pool.x,south.y-pool.y,pool.x,pool.y);
-  const light = ctx.createRadialGradient(0,0,1,0,0,radius);
-  light.addColorStop(0,'rgba(255,184,78,.49)');
-  light.addColorStop(.45,'rgba(255,177,66,.22)');
-  light.addColorStop(1,'rgba(255,177,66,0)');
-  ctx.fillStyle=light; ctx.fillRect(-radius,-radius,radius*2,radius*2); ctx.restore();
-  const crossing = projectFaces(mesh.props).concat(actors);
+  if (lamp) {
+    const pool = camera.project(lamp.x,lamp.y);
+    const east = camera.project(lamp.x+1,lamp.y), south = camera.project(lamp.x,lamp.y+1);
+    const radius = 63+lamp.pulse*86;
+    ctx.save();
+    ctx.transform(east.x-pool.x,east.y-pool.y,south.x-pool.x,south.y-pool.y,pool.x,pool.y);
+    const light = ctx.createRadialGradient(0,0,1,0,0,radius);
+    light.addColorStop(0,'rgba(255,184,78,.49)');
+    light.addColorStop(.45,'rgba(255,177,66,.22)');
+    light.addColorStop(1,'rgba(255,177,66,0)');
+    ctx.fillStyle=light; ctx.fillRect(-radius,-radius,radius*2,radius*2); ctx.restore();
+  }
+  const crossing = projectFaces(mesh.props).concat(frame.chapter === 1 ? actors : actors.filter(job => !job.ground));
   for (const model of frame.characters) {
     const {x,y,z}=model.anchor;
     const feet=camera.project(x,y,z);
@@ -156,15 +182,25 @@ function drawSoftware(ctx, mesh, camera, actors, frame) {
   }
 }
 
-export function createTerraceScene(canvas, images, reducedMotion) {
+export function createTerraceScene(canvas, images, reducedMotion, chapter = 1) {
   const ctx = canvas.getContext('2d', {alpha:false});
-  const camera = createTerraceCamera(), world = createTerraceWorld();
+  let world = createTerraceWorld(chapter);
+  let camera = createTerraceCamera(world.groundHeight);
   const surface = createTerraceSurface(world, canvas);
   const updateCharacters = createTrailCharacters();
   let softwareMesh, playerScreen, guide, lastState, gameBefore;
   let guideTime = -1, width, height, dpr, vignette;
   function snap() {
     camera.snap(); guideTime = -1; guide = null; playerScreen = null;
+  }
+  function setChapter(id) {
+    if (chapter === id) return;
+    world = createTerraceWorld(id);
+    camera = createTerraceCamera(world.groundHeight);
+    surface?.setWorld(world);
+    softwareMesh = null;
+    chapter = id;
+    snap();
   }
   function draw(game, dt = 0) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -177,32 +213,36 @@ export function createTerraceScene(canvas, images, reducedMotion) {
       vignette=ctx.createRadialGradient(w*.5,h*.46,Math.min(w,h)*.22,w*.5,h*.48,Math.hypot(w,h)*.58);
       vignette.addColorStop(0,'rgba(21,28,42,0)'); vignette.addColorStop(1,'rgba(19,27,38,.23)');
     }
-    // The other chapters share the display canvas and may have resized its bitmap.
+    // The illustrated fallback can also resize this display canvas.
     if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
       canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
     }
     ctx.setTransform(dpr,0,0,dpr,0,0);
-    if (gameBefore !== game) { snap(); gameBefore=game; }
+    if (gameBefore !== game) { setChapter(game.chapter); snap(); gameBefore=game; }
     const {player} = game;
-    camera.update(player,w,h,dt,reducedMotion);
+    const approachingBasin = game.flow?.segment === game.level.waterPaths.length - 1;
+    const reveal = game.finale ? 1 : approachingBasin && !reducedMotion ? smoothstep(.68,1,game.flow.progress) : 0;
+    camera.update(player,w,h,dt,reducedMotion,game.level.basinSurface,reveal);
     playerScreen=camera.project(player.x,player.y);
-    const state = game.cubs.map(c => c.status).join('/');
+    const state = chapter === 1 ? game.cubs.map(c => c.status).join('/') : game.progress;
     if (!guide || state !== lastState || game.time >= guideTime) {
       guide = waypoint(game); guideTime=game.time+.12; lastState=state;
     }
-    const characters = updateCharacters(game,camera,dt,reducedMotion,!surface);
-    const lamp = {...characters[0].emitter,pulse:clamp(game.pulse/PULSE_DURATION,0,1)};
+    const characters = updateCharacters(game,camera,dt,reducedMotion,!surface?.available);
+    const emitter = characters[0].emitter;
+    const lamp = emitter && {...emitter,pulse:clamp(game.pulse/PULSE_DURATION,0,1)};
     const jobs = terraceCues(game,camera,reducedMotion,guide,lamp);
-    const frame = {width,height,dpr,lamp,player,characters};
-    paintSky(ctx,w,h,player.x-750,player.y,images.skyline);
+    const daylight = chapter === 1 ? 0 : chapter === 2 ? 1 : .65;
+    const frame = {width,height,dpr,lamp,player,characters,chapter,daylight};
+    paintSky(ctx,w,h,player.x-750,player.y,chapter === 1 ? images.skyline : images.hillside,chapter);
     if (!surface?.draw(ctx,camera,jobs,frame)) {
-      softwareMesh ??= prepareFaces(world);
+      softwareMesh ??= prepareFaces(world,camera.groundHeight);
       drawSoftware(ctx,softwareMesh,camera,jobs,frame);
     }
     ctx.fillStyle=vignette; ctx.fillRect(0,0,w,h);
   }
   return {
-    draw, snap,
+    draw, snap, setChapter,
     setReducedMotion(value) { reducedMotion=value; },
     getPlayerScreen() {
       if (!playerScreen) return null;

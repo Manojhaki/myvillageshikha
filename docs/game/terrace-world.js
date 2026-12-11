@@ -1,42 +1,18 @@
-import { HOME, HEARTH, CEDAR_TRUNK, LANDMARKS, ROUTES } from './chapters.js';
+import { HOME, HEARTH, CEDAR_TRUNK, LANDMARKS, chapterConfig } from './chapters.js';
 import { groundHeight } from './terrace-camera.js';
+import { springGroundHeight } from './chapter-elevation.js';
+import {
+  tau, mix, point, noise, color, pick, face, disk,
+  ribbonNodes, band, ring, sides, plinth, timber, boulder, mark,
+} from './terrace-geometry.js';
+import { buildRememberedPath, buildSpring } from './chapter-landmarks.js';
 
-const tau = Math.PI * 2;
-const mix = (a, b, t) => a + (b - a) * t;
-const point = (x, y, lift = 0) => [x, y, groundHeight(x, y) + lift];
-const noise = n => {
-  const value = Math.sin(n * 127.1 + 31.73) * 43758.5453;
-  return value - Math.floor(value);
-};
-const color = (hex, delta) => {
-  const value = parseInt(hex.slice(1), 16);
-  const channel = shift => Math.max(0, Math.min(255, Math.round(((value >> shift) & 255) + delta)));
-  return '#' + ((1 << 24) + (channel(16) << 16) + (channel(8) << 8) + channel(0)).toString(16).slice(1);
-};
 const land = ['#486853', '#54765a', '#496f57', '#3d6254', '#5e7959'];
 const slate = ['#646f69', '#727c70', '#69746e', '#566561', '#7e8575'];
 const stone = ['#776f5c', '#8a816b', '#817b68', '#6a6b5c', '#8f8772'];
 const flags = ['#bd7551', '#c8b47c', '#59898b', '#bd9251', '#68947a'];
-const pick = (palette, seed) => palette[Math.floor(noise(seed) * palette.length)];
 
-function face(faces, points, color, layer = 0) {
-  faces.push({ points, color, layer });
-}
-
-function disk(ground, x, y, rx, ry, shade, layer, seed = 0, rough = .07) {
-  const rim = [];
-  const count = rx > 45 ? 22 : 12;
-  for (let i = 0; i < count; i++) {
-    const angle = i * tau / count, scale = 1 + (noise(i + seed) - .5) * rough;
-    rim.push(point(x + Math.cos(angle) * rx * scale, y + Math.sin(angle) * ry * scale, layer * .38));
-  }
-  const center = point(x, y, layer * .38);
-  for (let i = 0; i < rim.length; i++) {
-    face(ground, [center, rim[i], rim[(i + 1) % rim.length]], shade, layer);
-  }
-}
-
-function terrain(ground) {
+function terrain(ground, palette, distantColor) {
   const nx = 25, ny = 18, rows = [];
   for (let j = 0; j <= ny; j++) {
     const row = [];
@@ -69,7 +45,7 @@ function terrain(ground) {
       const field = Math.sin(x / 240 + y / 190) * .62 + Math.cos(x / 146 - y / 229) * .35;
       const paletteIndex = Math.min(4, Math.floor((field + 1) * 2.5));
       const distant=y < -150 || x < -320 || x>1810;
-      const base = distant ? color('#617e73',field*5) : color(land[Math.max(0,paletteIndex)],y<65?3:0);
+      const base = distant ? color(distantColor,field*5) : color(palette[Math.max(0,paletteIndex)],y<65?3:0);
       const triangles = (i + j) % 2 ? [[a,b,c],[b,d,c]] : [[a,b,d],[a,d,c]];
       triangles.forEach((tri,k) => face(ground, tri, color(base, (noise(n + k * 539) - .5) * 6)));
     }
@@ -86,40 +62,11 @@ function roundCorners(path) {
   return [...centers,path.at(-1)];
 }
 
-// Continuous mitered ribbons keep the dirt, verge and stream banks joined at bends.
-function ribbonNodes(path, step) {
-  const centers = [];
-  for (let i = 1; i < path.length; i++) {
-    const a = path[i - 1], b = path[i];
-    const count = Math.ceil(Math.hypot(b.x-a.x, b.y-a.y) / step);
-    for (let j = 0; j < count; j++) centers.push([mix(a.x,b.x,j/count), mix(a.y,b.y,j/count)]);
-  }
-  centers.push([path.at(-1).x, path.at(-1).y]);
-  const normals = centers.slice(1).map(([x,y],i) => {
-    const dx = x - centers[i][0], dy = y - centers[i][1], length = Math.hypot(dx,dy);
-    return [-dy/length, dx/length];
-  });
-  return centers.map(([x,y],i) => {
-    const a = normals[Math.max(0,i-1)], b = normals[Math.min(normals.length-1,i)];
-    const divisor = Math.max(.86, 1 + a[0]*b[0] + a[1]*b[1]);
-    const nx = (a[0]+b[0])/divisor, ny = (a[1]+b[1])/divisor;
-    return { x,y, nx,ny, at: (offset,lift) => point(x + nx*offset, y + ny*offset, lift) };
-  });
-}
 
-function band(ground, nodes, offsets, shade, layer, grain = 0) {
-  const edges = nodes.map((node,i) => offsets(i).map(w => node.at(w, layer * .38)));
-  for (let i = 1; i < edges.length; i++) {
-    face(ground,[edges[i-1][0],edges[i][0],edges[i][1],edges[i-1][1]],
-      color(shade, (noise(i * 2.31) - .5)*grain),layer);
-  }
-}
-
-function paths(ground) {
-  const dirt = '#ab9067', verge = '#858667';
-  for (const [index,path] of ROUTES.entries()) {
+function paths(ground, level, clearings, dirt, verge) {
+  for (const [index,path] of level.routes.entries()) {
     const nodes = ribbonNodes(roundCorners(path),34);
-    const width = i => 35 + Math.sin(i * .53 + index) * 3;
+    const width = i => (level.trailRadius ?? 35) + Math.sin(i * .53 + index) * 3;
     band(ground,nodes,i=>[-width(i)-7-noise(i)*4,width(i)+8+noise(i+4)*3],verge,2,4);
     band(ground,nodes,i=>[-width(i)+noise(i)*3,width(i)-noise(i+4)*3],dirt,3,2);
     for (let i = 1; i < nodes.length-1; i++) {
@@ -131,11 +78,12 @@ function paths(ground) {
         pick(['#bb9f75','#998461','#c3aa80'],n),4);
     }
   }
-  [HOME,...LANDMARKS].forEach(({x,y},i) => {
-    const r = i === 0 ? 74 : 62;
+  clearings.forEach(({x,y},i) => {
+    const r = level.clearingRadius ? level.clearingRadius + 8 : i === 0 ? 74 : 62;
     disk(ground,x,y,r+5,r-2,verge,2,i,.22);
     disk(ground,x,y,r-2,r-10,dirt,3,i,.21);
   });
+  if (level.id !== 1) return;
   // A shallow glacial runnel passes beneath the bridge then pools in the inner meadow.
   const stream = [[1036,-200],[1050,-50],[1012,72],[994,132],[973,192],
     [955,244],[921,287],[910,328],[876,365],[867,389]].map(([x,y])=>({x,y}));
@@ -149,61 +97,6 @@ function paths(ground) {
   disk(ground,865,389,26,19,'#71948a',2,97);
 }
 
-function ring(x, y, z, rx, ry, count, seed, angle = 0, rough = 0) {
-  return Array.from({length:count},(_,i)=>{
-    const a = angle+i*tau/count, r=1+rough*(noise(seed+i)-.5);
-    return [x+Math.cos(a)*rx*r,y+Math.sin(a)*ry*r,z];
-  });
-}
-
-// A left-facing plane catches the last of the sky. The clay, foliage and slate
-// keep their own hues even on their shadow sides.
-function sides(props, lower, upper, shade, contrast = 12) {
-  for (let i=0;i<lower.length;i++) {
-    const j=(i+1)%lower.length;
-    const dx=lower[j][0]-lower[i][0], dy=lower[j][1]-lower[i][1];
-    const light=(-dy*.85+dx*.4)/Math.max(.01,Math.hypot(dx,dy));
-    face(props,[lower[i],lower[j],upper[j],upper[i]],color(shade,light*contrast));
-  }
-}
-
-function plinth(props,x,y,z,rx,ry,height,shade,taper=1,count=4,angle=Math.PI/4) {
-  const bottom=ring(x,y,z,rx,ry,count,0,angle);
-  const top=ring(x,y,z+height,rx*taper,ry*taper,count,0,angle);
-  sides(props,bottom,top,shade);
-  face(props,top,color(shade,14));
-}
-
-function timber(props, a, b, radius, shade) {
-  // Two crossed quadrilaterals give thin rails and poles visible volume from every angle.
-  const dx=b[0]-a[0], dy=b[1]-a[1], dz=b[2]-a[2], flat=Math.hypot(dx,dy);
-  const normal=flat>.01?[-dy/flat,dx/flat,0]:[1,0,0];
-  const length=Math.hypot(dx,dy,dz);
-  const other=[-dz*normal[1]/length,dz*normal[0]/length,(dx*normal[1]-dy*normal[0])/length];
-  for (const [i,axis] of [normal,other].entries()) {
-    const offset=(p,r)=>p.map((v,k)=>v+r*axis[k]);
-    face(props,[offset(a,radius),offset(b,radius),offset(b,-radius),offset(a,-radius)],
-      i?color(shade,-7):shade);
-  }
-}
-
-function boulder(props,x,y,size,seed,shade) {
-  const z=groundHeight(x,y), angle=noise(seed)*tau;
-  const base=ring(x,y,z-2,size,size*.73,5,seed,angle,.22);
-  const top=ring(x-size*.14,y-size*.12,z+size*.60,size*.70,size*.46,5,seed,angle,.24);
-  sides(props,base,top,shade,12);
-  face(props,top,color(shade,15));
-}
-
-function mark(ground,x,y,rx,ry,angle,shade,layer,seed) {
-  const ca=Math.cos(angle),sa=Math.sin(angle),rim=[];
-  for(let i=0;i<7;i++) {
-    const theta=tau*i/7, r=1+(noise(seed+i)-.5)*.25;
-    const u=Math.cos(theta)*rx*r,v=Math.sin(theta)*ry*r;
-    rim.push(point(x+u*ca-v*sa,y+u*sa+v*ca,layer*.42));
-  }
-  face(ground,rim,shade,layer);
-}
 
 function crown(props,x,y,z,width,depth,height,angle,shade,seed) {
   const rim=ring(x,y,z,width,depth,5,seed,angle,.4);
@@ -249,9 +142,9 @@ function cedar(props,x,y,height,seed,shade) {
   }
 }
 
-function distanceToPath(x,y) {
+function distanceToPath(x,y,routes) {
   let nearest=Infinity;
-  for (const path of ROUTES) for (let i=1;i<path.length;i++) {
+  for (const path of routes) for (let i=1;i<path.length;i++) {
     const a=path[i-1],b=path[i],dx=b.x-a.x,dy=b.y-a.y;
     const t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy)));
     nearest=Math.min(nearest,Math.hypot(x-a.x-t*dx,y-a.y-t*dy));
@@ -259,27 +152,40 @@ function distanceToPath(x,y) {
   return nearest;
 }
 
-function forest(ground,props) {
+function rhododendron(props,x,y,height,seed) {
+  const z=groundHeight(x,y), fork=[x+2,y,z+height*.42];
+  timber(props,point(x,y),fork,height*.045,'#77644c');
+  for (let i=0;i<4;i++) {
+    const a=seed+i*2.4, spread=i===3?0:height*.23;
+    const cx=x+Math.cos(a)*spread, cy=y+Math.sin(a)*spread*.78;
+    const base=z+height*(i===3?.82:.64+noise(i+seed)*.09), r=height*(i===3?.23:.26);
+    timber(props,fork,[cx,cy,base],height*.026,'#806a4d');
+    const lower=ring(cx,cy,base-height*.11,r*.85,r*.63,7,seed+i,a,.2);
+    const rim=ring(cx,cy,base,r,r*.82,7,seed+i,a,.19);
+    const top=ring(cx-r*.1,cy,base+r*.51,r*.51,r*.44,7,seed+i,a,.22);
+    sides(props,lower,rim,'#48674c'); sides(props,rim,top,'#628052');
+    face(props,top,'#81945f');
+    // Small groups of ochre-pink florets emerge from the evergreen canopy.
+    const [bx,by,bz]=rim[2], s=r*.15;
+    face(props,[[bx-s,by,bz],[bx,by-1,bz+s],[bx+s,by,bz+1],[bx,by+1,bz-s*.6]],'#c18b78');
+  }
+}
+
+function forest(ground,props,routes,groves,woodland) {
   // The tall cedars bracket the runner's eyeline. The foreground stays clear where
   // the route bends directly north or overlaps itself.
-  const groves=[
-    [136,442,107],[181,392,96],[252,337,109],[184,548,86],[386,316,89],
-    [475,209,71],[652,128,83],[809,105,65],[1110,114,74],[1305,238,87],
-    [1336,401,91],[1415,478,84],[1396,597,88],[1253,711,76],[1104,865,70],
-    [923,919,48],[620,932,49],[348,850,80],[252,744,77],[152,660,78],
-    [548,635,64],[689,385,58],[1000,567,60],[1307,81,62],[1525,840,100],
-  ];
   let serial=0;
   for (const [cx,cy,size] of groves) {
     const count=cy>890?1:2+(noise(cx)>.56?1:0);
     for (let i=0;i<count;i++) {
       const seed=261+(++serial)*1.87;
       const x=cx+(i===0?0:(noise(seed)-.5)*83),y=cy+(i===0?0:(noise(seed+3)-.5)*68);
-      if (distanceToPath(x,y)<72) continue;
+      if (distanceToPath(x,y,routes)<72) continue;
       const shade=pick(y<220?['#52736c','#52766f','#4a6a65']:['#294f48','#365b4d','#3b6152','#315544'],seed);
       const height=size*(i===0?1:.55+noise(seed+1)*.3);
       mark(ground,x+height*.11,y+height*.08,height*.36,height*.18,.28,'#3e604c',1,seed);
-      cedar(props,x,y,height,seed,shade);
+      if (woodland && (serial % 3 === 1)) rhododendron(props,x,y,height,seed);
+      else cedar(props,x,y,height,seed,shade);
     }
   }
 }
@@ -306,21 +212,26 @@ function tuft(props,x,y,size,seed,bloom=false) {
   }
 }
 
-function verges(ground,props) {
-  ROUTES.forEach((path,route)=>{
+function verges(ground,props,level,clearings) {
+  const basin = level.basinSurface;
+  const onBank = (x,y) => !basin || (Math.hypot((x-basin.x)/(basin.radiusX+12),
+    (y-basin.y)/(basin.radiusY+12)) > 1 && distanceToPath(x,y,level.waterPaths) >= 16);
+  level.routes.forEach((path,route)=>{
     const nodes=ribbonNodes(roundCorners(path),24);
     for(let i=1;i<nodes.length-1;i++) {
       const n=route*251+i*2.69, node=nodes[i], angle=Math.atan2(-node.nx,node.ny);
       const side=noise(n)> .49?1:-1;
       const [x,y]=node.at(side*(38+noise(n+18)*15),0);
       // Crossroads open up where trails meet; leave the overlapping approaches bare.
-      if(distanceToPath(x,y)<31||[HOME,...LANDMARKS].some(p=>Math.hypot(x-p.x,y-p.y)<52))continue;
+      if(distanceToPath(x,y,level.routes)<31 || !onBank(x,y)
+        ||clearings.some(p=>Math.hypot(x-p.x,y-p.y)<52))continue;
       mark(ground,x,y,7+noise(n+3)*8,2.8+noise(n+6)*3.1,angle,
         pick(['#97906a','#96936c','#898b65','#a19874'],n+14),3,n);
       if(noise(n+5)>.18)tuft(props,x,y,6+noise(n+7)*7,n,noise(n+1)>.84);
       if(noise(n+12)>.57) {
         const [cx,cy]=node.at(side*(51+noise(n)*17),0);
-        tuft(props,cx+node.ny*6,cy-node.nx*6,7+noise(n+45)*6,n+31);
+        const tx=cx+node.ny*6, ty=cy-node.nx*6;
+        if(onBank(tx,ty)) tuft(props,tx,ty,7+noise(n+45)*6,n+31);
       }
       if(noise(n+26)>.64) {
         const [sx,sy]=node.at(side*(26+noise(n+8)*8),0);
@@ -329,12 +240,12 @@ function verges(ground,props) {
       }
     }
   });
-  for(const [i,spot] of [HOME,...LANDMARKS].entries()) {
-    const rim=i===0?71:62;
+  for(const [i,spot] of clearings.entries()) {
+    const rim=level.clearingRadius ? level.clearingRadius+8 : i===0?71:62;
     for(let k=0;k<23;k++) {
       const seed=spot.x+k*4.71,a=(k+noise(seed)*.7)*tau/23,r=rim*(.89+noise(seed+10)*.18);
       const x=spot.x+Math.cos(a)*r,y=spot.y+Math.sin(a)*r*.9;
-      if(distanceToPath(x,y)<37)continue;
+      if(distanceToPath(x,y,level.routes)<37 || !onBank(x,y))continue;
       mark(ground,x,y,8+noise(seed+9)*8,3+noise(seed+13)*3,a+Math.PI*.5,
         pick(['#939169','#a09871','#8c8b65'],seed),3,seed);
       tuft(props,x,y,7+noise(seed)*7,seed,k%4===0);
@@ -342,15 +253,9 @@ function verges(ground,props) {
   }
 }
 
-function terraceFields(props) {
+function terraceFields(props,routes,fields,crops,basin,furrow='#869475') {
   // The contour banks are irregular dry-stone lips with a narrow planted bed
   // behind each one. Keep them out of the walkable aprons around the paths.
-  const fields = [
-    [563,868,551,4,18,11], [36,241,601,5,22,9], [359,577,564,3,15,7],
-    [1046,1298,812,4,20,12], [1310,1542,527,5,18,13], [388,623,103,3,19,6],
-    [834,1041,73,4,17,12], [54,312,183,4,21,8], [603,854,933,3,19,8],
-  ];
-  const crops=['#6d815f','#72896b','#647f65','#788a64'];
   fields.forEach(([x0,x1,y0,rows,gap,bend],j)=>{
     for (let row=0;row<rows;row++) {
       const nodes=Array.from({length:7},(_,k)=>{
@@ -360,7 +265,8 @@ function terraceFields(props) {
       const h=Math.max(4,gap*.42), crop=crops[(row+j)%crops.length];
       for (let i=1;i<nodes.length;i++) {
         const a=nodes[i-1],b=nodes[i];
-        if(Math.min(distanceToPath(a.x,a.y),distanceToPath(b.x,b.y))<65)continue;
+        if(Math.min(distanceToPath(a.x,a.y,routes),distanceToPath(b.x,b.y,routes))<65)continue;
+        if (basin && Math.abs((a.x+b.x)/2-basin.x)<158 && Math.abs((a.y+b.y)/2-basin.y)<76) continue;
         const topA=point(a.x,a.y,h),topB=point(b.x,b.y,h);
         const backA=point(a.x,a.y-gap*.72,2),backB=point(b.x,b.y-gap*.72,2);
         face(props,[backA,backB,topB,topA],color(crop,noise(i+j)*4));
@@ -368,7 +274,7 @@ function terraceFields(props) {
           pick(['#646c56','#536756','#69725a'],i+row));
         // One contour line through the field catches the low evening sun.
         if(row%2===0)face(props,[point(a.x,a.y-gap*.33,h*.75),point(b.x,b.y-gap*.33,h*.75),
-          point(b.x,b.y-gap*.24,h*.86),point(a.x,a.y-gap*.24,h*.86)],'#869475');
+          point(b.x,b.y-gap*.24,h*.86),point(a.x,a.y-gap*.24,h*.86)],furrow);
       }
     }
   });
@@ -607,16 +513,101 @@ function hollow(props) {
   }
 }
 
-export function createTerraceWorld() {
+// Field rows are drawn along contours, with openings where the footpaths and rills pass.
+const scenery = {
+  1: {
+    land, distant:'#617e73', dirt:'#ab9067', verge:'#858667',
+    crops:['#6d815f','#72896b','#647f65','#788a64'],
+    fields:[
+      [563,868,551,4,18,11],[36,241,601,5,22,9],[359,577,564,3,15,7],
+      [1046,1298,812,4,20,12],[1310,1542,527,5,18,13],[388,623,103,3,19,6],
+      [834,1041,73,4,17,12],[54,312,183,4,21,8],[603,854,933,3,19,8],
+    ],
+    groves:[
+      [136,442,107],[181,392,96],[252,337,109],[184,548,86],[386,316,89],
+      [475,209,71],[652,128,83],[809,105,65],[1110,114,74],[1305,238,87],
+      [1336,401,91],[1415,478,84],[1396,597,88],[1253,711,76],[1104,865,70],
+      [923,919,48],[620,932,49],[348,850,80],[252,744,77],[152,660,78],
+      [548,635,64],[689,385,58],[1000,567,60],[1307,81,62],[1525,840,100],
+    ],
+  },
+  2: {
+    land:['#77834f','#899052','#808b57','#697a4c','#96975d'], distant:'#85947b',
+    dirt:'#c6a57a', verge:'#969363', crops:['#e0b75d','#caaa58','#a1a260','#dfbb69'], furrow:'#edcd83',
+    fields:[
+      [265,530,629,4,18,14],[460,792,560,5,19,16],[740,1067,444,5,21,18],
+      [1190,1510,191,4,19,13],[660,930,97,4,16,8],[406,727,931,4,20,6],
+      [235,503,453,4,17,12],[845,1142,689,4,18,9],[240,590,116,3,19,11],
+      [-123,65,607,6,18,11],[228,524,697,2,15,6],
+    ],
+    groves:[
+      [52,629,74],[58,412,105],[89,260,104],[97,148,76],[240,172,91],
+      [457,118,79],[647,60,96],[795,56,71],[945,82,90],[1119,98,100],
+      [1254,209,85],[1331,321,94],[1441,478,88],[1459,655,75],
+      [1321,932,53],[1025,966,47],[737,983,55],[484,950,58],[125,905,66],
+      [319,645,56],[404,535,73],[592,427,82],[769,343,69],[941,378,70],[1031,531,59],
+    ],
+  },
+  3: {
+    land:['#557e70','#718e78','#5c8271','#53776d','#769078'], distant:'#78988e',
+    dirt:'#afa590', verge:'#899584', crops:['#769d83','#76a38c','#69937e','#8ba58a'],
+    fields:[
+      [390,740,390,5,18,9],[732,1120,325,5,20,14],[873,1244,490,4,19,10],
+      [240,598,689,5,16,13],[456,772,577,4,19,9],[1050,1410,741,5,17,15],
+      [741,1124,110,4,17,12],[65,329,345,4,18,9],[78,273,862,4,21,14],
+    ],
+    groves:[
+      [34,525,75],[98,631,74],[93,364,82],[187,268,85],[313,189,83],
+      [467,120,65],[647,96,72],[958,161,68],[1120,236,63],[1360,404,85],
+      [1409,611,97],[1296,861,72],[1070,967,49],[605,990,52],
+      [317,907,64],[405,743,47],[605,691,52],[952,442,52],
+    ],
+  },
+};
+
+export function createTerraceWorld(chapter = 1) {
+  const level=chapterConfig(chapter), theme=scenery[chapter];
   const ground=[],props=[];
-  terrain(ground);
-  paths(ground);
-  terraceFields(props);
-  forest(ground,props);
-  verges(ground,props);
-  hollow(props);
-  village(ground,props);
-  bridge(ground,props);
-  meadow(props);
+  const clearings=[level.start,...level.landmarks];
+  if (chapter===2) clearings.push(level.exit);
+  const corridors=level.routes.concat(level.waterPaths);
+  terrain(ground,theme.land,theme.distant);
+  paths(ground,level,clearings,theme.dirt,theme.verge);
+  terraceFields(props,corridors,theme.fields,theme.crops,level.basinSurface,theme.furrow);
+  forest(ground,props,corridors,theme.groves,chapter===2);
+  verges(ground,props,level,clearings);
+  if (chapter===1) {
+    hollow(props);
+    village(ground,props);
+    bridge(ground,props);
+    meadow(props);
+  } else if (chapter===2) {
+    buildRememberedPath(ground,props,level);
+    house(props,423,594,61,36,31,-.17,2,'#d4b788','#777c72');
+    house(props,513,570,43,31,25,.08,3,'#c6a77d','#697e77');
+    drystone(props,[[253,703],[273,689],[290,685],[307,677]],16,5);
+    drystone(props,[[1056,776],[1080,771],[1100,773]],14,5);
+    flagLine(props,[point(1071,758),point(1130,742),point(1180,755)],30);
+  } else {
+    buildSpring(ground,props,level);
+    house(props,597,756,69,39,33,.12,1,'#c2b99c','#586e74');
+    house(props,491,739,55,30,28,-.08,3,'#b8a88e','#66797b');
+    house(props,1057,441,49,30,23,-.13,2,'#bbad92','#6d827e');
+    drystone(props,[[527,770],[549,775],[573,775]],12,5);
+    drystone(props,[[744,188],[770,177],[798,174],[833,181]],17,7);
+    // Keep authored offsets (stairs, trunks, roof ridges) above the spring's
+    // height field. Adjacent faces and facade sort anchors can share vertices.
+    const placed=new Set();
+    function place(p) {
+      if (placed.has(p)) return;
+      placed.add(p);
+      p[2]+=springGroundHeight(p[0],p[1])-groundHeight(p[0],p[1]);
+    }
+    for (const surface of [ground,props]) for (const f of surface) {
+      for (const p of f.points) place(p);
+      if (f.sortAt) place(f.sortAt);
+    }
+    return {ground,props,groundHeight:springGroundHeight};
+  }
   return {ground,props};
 }

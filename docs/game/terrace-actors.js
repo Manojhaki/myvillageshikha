@@ -1,8 +1,9 @@
-import { HOME, LANTERN_RADIUS, MIST_RADIUS, PULSE_DURATION } from './trail.js';
+import { HOME, LANTERN_RADIUS, MIST_RADIUS, PULSE_DURATION, WATER_FOLLOW_RADIUS } from './trail.js';
 import { HEARTH } from './chapters.js';
 import { groundHeight } from './terrace-camera.js';
 const circle = 2 * Math.PI;
 const badgeSides = new WeakMap();
+const waterCourses = new WeakMap();
 // Grass and low branches alongside the Cedar Hollow trail. The last coordinate
 // is the hover height above the local terrain.
 const fireflyPerches = [
@@ -151,7 +152,7 @@ function addFireflies(jobs, player, camera, time) {
 }
 
 function addRoute(jobs, game, camera, guide, t) {
-  if (!guide || game.finished) return;
+  if (!guide || game.finished || game.finale) return;
   const {x,y} = game.player;
   const dx = guide.x-x, dy = guide.y-y, distance = Math.hypot(dx,dy);
   if (distance < 30) return;
@@ -216,15 +217,221 @@ function addHearth(jobs,game,camera,t) {
   },bounds(points,2*doorstep.scale),true);
 }
 
+function raised(camera, x, y, height) {
+  const surfaceHeight = camera.groundHeight ?? groundHeight;
+  return camera.project(x, y, surfaceHeight(x,y) + height);
+}
+
+// The active field note has a brass rim. A closed note has a quiet silhouette,
+// and the ink ring fills only while Maya remains in sketching distance.
+function addFieldMarker(jobs, camera, site, icon, t, height = 38) {
+  const { x, y, status } = site;
+  const active = status === 'ready' || status === 'studying';
+  const position = raised(camera,x,y,height + (active ? Math.sin(t*2)*.9 : 0));
+  if (position.depth < 2 || position.scale < .36) return;
+  const scale = Math.min(1.7,position.scale) * (active ? 1 : .72);
+  const water = icon === 'water';
+  const paper = water ? '#cdf2db' : '#fae1aa';
+  const ink = water ? '#264e50' : '#614738';
+  addJob(jobs,position,ctx => {
+    ctx.translate(position.x,position.y);
+    ctx.scale(scale,scale);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(-4,7); ctx.lineTo(0,14); ctx.lineTo(4,7);
+    ctx.fillStyle = status === 'waiting' ? '#7d8678' : ink; ctx.fill();
+    ctx.beginPath(); ctx.arc(0,0,9.6,0,circle);
+    ctx.fillStyle = active ? paper : status === 'done' ? '#455f50' : '#aab4a0'; ctx.fill();
+    ctx.strokeStyle = ink; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = status === 'done' ? '#f4e6bc' : ink;
+    ctx.lineWidth = 1.5; ctx.beginPath();
+    if (status === 'done') {
+      ctx.moveTo(-4.5,0); ctx.lineTo(-1,3); ctx.lineTo(4.7,-3.7);
+    } else if (icon === 'shelter') {
+      ctx.moveTo(-5.2,0); ctx.lineTo(0,-4.7); ctx.lineTo(5.2,0);
+      ctx.moveTo(-3.7,-.4); ctx.lineTo(-3.7,4); ctx.lineTo(3.7,4); ctx.lineTo(3.7,-.4);
+    } else if (water) {
+      ctx.moveTo(0,-5.8); ctx.bezierCurveTo(-.8,-3.2,-4.1,-.2,-4.1,1.5);
+      ctx.bezierCurveTo(-4.1,6.2,4.1,6.2,4.1,1.5); ctx.quadraticCurveTo(4.1,-.1,0,-5.8);
+    } else {
+      ctx.moveTo(0,-3); ctx.quadraticCurveTo(-2,-4.6,-5.2,-4); ctx.lineTo(-5.2,3.2);
+      ctx.quadraticCurveTo(-2,2.7,0,4.3); ctx.quadraticCurveTo(2,2.7,5.2,3.2);
+      ctx.lineTo(5.2,-4); ctx.quadraticCurveTo(2,-4.6,0,-3); ctx.lineTo(0,4.3);
+    }
+    ctx.stroke();
+    if (status === 'studying') {
+      ctx.lineWidth = 2.8; ctx.beginPath(); ctx.arc(0,0,12.5,0,circle);
+      ctx.strokeStyle = '#5d5440'; ctx.stroke(); ctx.beginPath();
+      ctx.arc(0,0,12.5,-Math.PI/2,-Math.PI/2+circle*site.progress);
+      ctx.strokeStyle = '#ffde83'; ctx.stroke();
+    }
+  },bounds([position],16*scale+1));
+}
+
+function addFieldNotes(jobs,game,camera,t) {
+  for (const site of game.sites) {
+    if (Math.hypot(site.x-game.player.x,site.y-game.player.y)>400) continue;
+    addFieldMarker(jobs,camera,{...site,x:site.x-21,y:site.y+5},game.chapter === 2 ? 'book' : 'water',t);
+  }
+  if (game.chapter === 2 && game.progress === game.sites.length) {
+    addFieldMarker(jobs,camera,{...game.level.exit,status:'ready'},'shelter',t,46);
+  }
+}
+
+function addMorningMist(jobs,game,camera,t) {
+  // Low morning mist drifts over the terraces behind the three sketch sites.
+  for (const [i,site] of game.sites.entries()) {
+    const x = site.x+68+Math.sin(t*.17+i)*8, y = site.y-87;
+    if (Math.hypot(x-game.player.x,y-game.player.y)>360) continue;
+    const p = raised(camera,x,y,13);
+    addJob(jobs,p,ctx => {
+      ctx.translate(p.x,p.y); ctx.scale(77*p.scale,8*p.scale);
+      glow(ctx,0,0,1,'rgba(246,237,204,.18)','rgba(230,234,208,.09)');
+    },bounds([p],79*p.scale,9*p.scale));
+  }
+}
+
+// Subdivide the exact watercourses used by gameplay. Sharing the normals at
+// bends keeps the wet ribbon continuous, even when the front stops on a corner.
+function measureBed(path) {
+  const samples = [];
+  let distance = 0;
+  for (let i=1; i<path.length; i++) {
+    const a = path[i-1], b = path[i];
+    const length = Math.hypot(b.x-a.x,b.y-a.y);
+    const pieces = Math.ceil(length/20);
+    for (let j=0; j<pieces; j++) {
+      const f = j/pieces;
+      samples.push({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f,d:distance+length*f});
+    }
+    distance += length;
+  }
+  samples.push({...path.at(-1),d:distance});
+  for (let i=0; i<samples.length; i++) {
+    const a=samples[Math.max(0,i-1)], b=samples[Math.min(samples.length-1,i+1)];
+    const length = Math.hypot(b.x-a.x,b.y-a.y) || 1;
+    samples[i].nx=(a.y-b.y)/length;
+    samples[i].ny=(b.x-a.x)/length;
+  }
+  return samples;
+}
+
+function addWetBed(jobs,camera,bed,front,t) {
+  const reach = front ? front.progress*bed.at(-1).d : Infinity;
+  const edge = (p,offset) => raised(camera,p.x+p.nx*offset,p.y+p.ny*offset,2.65);
+  for (let i=0; i<bed.length-1 && bed[i].d<reach; i+=4) {
+    const strip=[bed[i]];
+    for (let j=i+1; j<bed.length && j<=i+4; j++) {
+      const p = bed[j];
+      if (p.d>reach) {
+        if (reach>bed[j-1].d) strip.push({...p,x:front.x,y:front.y,d:reach});
+        break;
+      }
+      strip.push(p);
+    }
+    if (strip.length<2) continue;
+    const middle = strip[Math.floor(strip.length/2)];
+    const anchor = edge(middle,0);
+    if (anchor.depth<=1) continue;
+    const width = p => 6.6+.7*Math.sin(p.d*.066);
+    const left = strip.map(p=>edge(p,width(p))), right = strip.map(p=>edge(p,-width(p)));
+    const shape = [...left,...right.reverse()];
+    if (shape.some(p=>p.depth<=1)) continue;
+    const band = strip.map(p=>edge(p,1.9+Math.sin(p.d*.042+t*.8)));
+    // A short glint travels downstream within each stretch of the rill.
+    const j = Math.min(strip.length-2,1);
+    const a = strip[j], b = strip[j+1];
+    const phase = (t*.42+i*.237)%1;
+    const glint = f => raised(camera,a.x+(b.x-a.x)*f+a.nx*2,a.y+(b.y-a.y)*f+a.ny*2,2.7);
+    const streak = [glint(phase*.62),glint(phase*.62+.28)];
+    addJob(jobs,anchor,ctx => {
+      line(ctx,shape,true); ctx.fillStyle='rgba(54,142,139,.84)'; ctx.fill();
+      line(ctx,band); ctx.lineWidth=2.5*anchor.scale; ctx.strokeStyle='rgba(144,211,181,.45)'; ctx.stroke();
+      line(ctx,streak); ctx.lineCap='round'; ctx.lineWidth=Math.max(.65,1.05*anchor.scale);
+      ctx.strokeStyle='#ddf0cf'; ctx.stroke();
+    },bounds(shape,2),true);
+  }
+}
+
+function addSpring(jobs,game,camera,t,reduced) {
+  const level = game.level;
+  let courses = waterCourses.get(level);
+  if (!courses) {
+    const basin=level.basinSurface;
+    const mouth=level.waterPaths.at(-1).at(-1);
+    courses=level.waterPaths.map(measureBed);
+    courses.push(measureBed([mouth,{x:basin.x+102,y:basin.y-20}]));
+    waterCourses.set(level,courses);
+  }
+  for (let i=0; i<game.waterDelivered; i++) addWetBed(jobs,camera,courses[i],null,t);
+  if (game.flow) {
+    const front = game.flow;
+    addWetBed(jobs,camera,courses[front.segment],front,t);
+    const p=camera.project(front.x,front.y);
+    const foam=raised(camera,front.x,front.y,3);
+    addJob(jobs,p,ctx => {
+      glow(ctx,foam.x,foam.y,11*foam.scale,'#d5ffdb','rgba(159,231,212,.36)');
+      ctx.fillStyle='#ecfadd'; ctx.beginPath(); ctx.arc(foam.x,foam.y,2.1*foam.scale,0,circle); ctx.fill();
+    },bounds([foam],12*foam.scale),true);
+    if (Math.hypot(game.player.x-front.x,game.player.y-front.y)>WATER_FOLLOW_RADIUS) {
+      addFieldMarker(jobs,camera,{...front,status:'ready'},'water',t,22);
+    }
+  }
+  if (!game.finale) return;
+  addWetBed(jobs,camera,courses.at(-1),null,t);
+  addBasinSurface(jobs,camera,level.basinSurface,game.finale.elapsed,reduced);
+}
+
+function addBasinSurface(jobs,camera,basin,elapsed,reduced) {
+  const fill=reduced ? 1 : Math.min(1,.13+elapsed*.93);
+  const x=basin.x+99*(1-fill), y=basin.y-15*(1-fill);
+  const at=(dx,dy)=>raised(camera,x+dx,y+dy,2.65);
+  const point=at(0,0);
+  const rim=Array.from({length:40},(_,i)=>{
+    const angle=circle*i/40;
+    return at((basin.radiusX-3)*fill*Math.cos(angle),(basin.radiusY-3)*fill*Math.sin(angle));
+  });
+  if (rim.some(p=>p.depth<=1)) return;
+  addJob(jobs,point,ctx => {
+    line(ctx,rim,true); ctx.fillStyle='rgba(64,146,144,.83)'; ctx.fill(); ctx.clip();
+    ctx.strokeStyle='#a8d9c7'; ctx.lineWidth=Math.max(.8,1.4*point.scale);
+    for (let i=0; i<3; i++) {
+      const age=reduced ? .83-i*.25 : (elapsed+.16-i*.32)/2.5;
+      if (age<=0 || age>=1) continue;
+      const radius=8+99*(1-(1-age)**1.55);
+      ctx.globalAlpha=Math.min(1,age*6)*(1-age);
+      for (let arc=0; arc<3; arc++) {
+        const points=Array.from({length:13},(_,k)=>{
+          const angle=arc*circle/3+k*.158;
+          return at(25+radius*Math.cos(angle),radius*.36*Math.sin(angle));
+        });
+        line(ctx,points); ctx.stroke();
+      }
+    }
+    ctx.globalAlpha=1;
+    const sway=reduced ? 0 : Math.sin(elapsed*3)*2;
+    const leaf=[[32,4],[42,-2+sway],[56,-1],[48,5+sway],[40,7]];
+    line(ctx,leaf.map(([dx,dy])=>at(dx,dy)),true); ctx.fillStyle='#b0ae6a'; ctx.fill();
+    line(ctx,[at(33,4),at(53,-.4)]); ctx.strokeStyle='#646e4d'; ctx.lineWidth=point.scale; ctx.stroke();
+  },bounds(rim,2),true);
+}
+
 export function terraceCues(game,camera,reducedMotion,guide,lamp) {
   const jobs = [];
   const t = reducedMotion ? 0 : game.time;
-  addHearth(jobs,game,camera,t);
+  if (game.chapter === 1) {
+    addHearth(jobs,game,camera,t);
+  } else {
+    addFieldNotes(jobs,game,camera,t);
+    if (game.chapter === 2) addMorningMist(jobs,game,camera,t);
+    else addSpring(jobs,game,camera,t,reducedMotion);
+  }
   addRoute(jobs,game,camera,guide,t);
   addPulse(jobs,game,camera,reducedMotion);
-  addWisps(jobs,game,camera,t);
-  addCubBadges(jobs,game,camera,t);
+  if (game.chapter === 1) {
+    addWisps(jobs,game,camera,t);
+    addCubBadges(jobs,game,camera,t);
+  }
   addMote(jobs,camera,lamp,game.pulse/PULSE_DURATION);
-  if (!reducedMotion) addFireflies(jobs,game.player,camera,t);
+  if (game.chapter === 1 && !reducedMotion) addFireflies(jobs,game.player,camera,t);
   return jobs;
 }

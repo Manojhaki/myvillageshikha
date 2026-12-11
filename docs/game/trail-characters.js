@@ -61,7 +61,7 @@ export function createTrailCharacters() {
     const speed=dt>0 && distance<80 ? distance/dt : 0;
     state.stride+=((reduced?0:Math.min(1,speed/(isMaya?140:170)))-state.stride)*blend;
     if (!reduced && distance<80) state.phase=(state.phase+distance*tau/(isMaya?79:59))%tau;
-    const height=groundHeight(actor.x,actor.y);
+    const height=(camera.groundHeight ?? groundHeight)(actor.x,actor.y);
     const scale=camera.project(actor.x,actor.y,height).scale;
     const detail=isMaya ? (software ? .82 : 1) : scale<.57 ? .51 : (software ? .71 : .90);
     const key=[detail,actor.status,reduced,sketching].join('|');

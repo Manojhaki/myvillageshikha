@@ -1,5 +1,4 @@
 import { newGame, stepGame, chapterHint, lanternAction, skipFinale, PULSE_COOLDOWN, WORLD } from './trail.js';
-import { createScene } from './scene.js';
 import { bindControls } from './controls.js';
 import { chapterStories } from './story.js';
 import { animateCoverCub } from './cub-gesture.js';
@@ -14,7 +13,7 @@ const motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
 const assets = {
   map: './art/trail-map.webp',
   curious: './art/cub-curious.webp', playful: './art/cub-playful.webp',
-  skyline: './art/forest-dusk.webp',
+  skyline: './art/forest-dusk.webp', hillside: './art/hillside.webp',
   remembered: './art/remembered-path.webp', spring: './art/forgotten-spring.webp',
 };
 const mapKeys = { 1: 'map', 2: 'remembered', 3: 'spring' };
@@ -178,21 +177,22 @@ async function startChapter(id, button, status) {
   button.disabled = true;
   setText(status, 'Opening the trail…');
   try {
-    if (id === 1) void loadImage('skyline').catch(() => {});
-    else await loadImage(mapKeys[id]);
+    void loadImage(id === 1 ? 'skyline' : 'hillside').catch(() => {});
     let nextScene;
-    if (id === 1) {
-      try {
-        const { createTerraceScene } = await import('./terrace-scene.js');
-        terraceScene ??= createTerraceScene(canvas, images, motionPreference.matches);
-        nextScene = terraceScene;
-      } catch (error) {
-        console.warn('Loading the illustrated Fox Trail for this browser.', error);
-        await loadImage('map');
-      }
+    try {
+      const { createTerraceScene } = await import('./terrace-scene.js');
+      if (version !== screenVersion) return;
+      terraceScene ??= createTerraceScene(canvas, images, motionPreference.matches, id);
+      terraceScene.setChapter(id);
+      nextScene = terraceScene;
+    } catch (error) {
+      console.warn('Loading the illustrated trail for this browser.', error);
+      const [{ createScene }] = await Promise.all([import('./scene.js'),loadImage(mapKeys[id])]);
+      if (version !== screenVersion) return;
+      nextScene = paintedScene ??= createScene(canvas, images, motionPreference.matches);
     }
     if (version !== screenVersion) return;
-    scene = nextScene ?? (paintedScene ??= createScene(canvas, images, motionPreference.matches));
+    scene = nextScene;
     scene.setReducedMotion(motionPreference.matches);
     const existing = runs.get(id);
     game = existing && !existing.finished ? existing : newGame(id);

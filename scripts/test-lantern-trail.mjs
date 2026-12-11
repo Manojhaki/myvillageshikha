@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createTerraceCamera, groundHeight } from '../docs/game/terrace-camera.js';
+import { springGroundHeight } from '../docs/game/chapter-elevation.js';
 import { createTerraceWorld } from '../docs/game/terrace-world.js';
+import { createTerraceScene } from '../docs/game/terrace-scene.js';
+import { terraceCues } from '../docs/game/terrace-actors.js';
 import { createTrailCharacters } from '../docs/game/trail-characters.js';
-import { CEDAR_TRUNK } from '../docs/game/chapters.js';
+import { CEDAR_TRUNK, CHAPTERS, WORLD } from '../docs/game/chapters.js';
 import {
   HOME, LANDMARKS, LANTERN_RADIUS, PULSE_COOLDOWN, PULSE_DURATION, ROUTES, STUDY_RADIUS, OUTLET_RADIUS,
   BASIN_BEAT_DURATION, chapterHint, isWalkable, lanternAction, newGame, objective, skipFinale, stepGame, waypoint,
@@ -11,6 +14,20 @@ import {
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const tick = 1 / 30;
+const terrainFor = chapter => chapter === 3 ? springGroundHeight : groundHeight;
+
+function cuesAt(game, point) {
+  const camera = createTerraceCamera(terrainFor(game.chapter));
+  camera.update(point, 390, 844);
+  // Suppress unrelated guide arrows and the lantern mote when checking a site.
+  const jobs = terraceCues(game, camera, true, null, null);
+  for (const { depth, bounds } of jobs) {
+    assert.ok(Number.isFinite(depth) && depth > 0);
+    assert.ok([bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite));
+    assert.ok(bounds.width > 0 && bounds.height > 0);
+  }
+  return { jobs, feet: camera.project(point.x, point.y) };
+}
 
 // A playable character must occupy all three axes in both rendering paths.
 // Chapter 2 swaps Maya's held lantern for an open sketchbook during study.
@@ -39,22 +56,34 @@ for (const software of [false, true]) {
   assert.equal(cast(study, camera, tick, true, software)[0].emitter, null);
   study.sites[0].status = 'done';
   assert.ok(cast(study, camera, tick, true, software)[0].emitter);
+  const springRun = newGame(3);
+  const springCamera = createTerraceCamera(springGroundHeight);
+  for (const site of [springRun.level.start, ...springRun.sites]) {
+    Object.assign(springRun.player, { x: site.x, y: site.y });
+    springCamera.update(springRun.player, 390, 844, tick, true);
+    const [maya] = cast(springRun, springCamera, tick, true, software);
+    assert.equal(maya.anchor.z, springGroundHeight(site.x, site.y), 'Maya stands on the active chapter terrain');
+  }
 }
 
 // A projected click on either side of a slope must resolve to the same
 // walkable ground that keyboard and touch movement use.
 for (const [width, height] of [[390, 844], [844, 390], [1280, 720]]) {
-  const camera = createTerraceCamera();
-  for (const spot of [HOME, ...LANDMARKS]) {
-    camera.snap();
-    camera.update(spot, width, height);
-    const feet = camera.project(spot.x, spot.y);
-    assert.ok(feet.x > 0 && feet.x < width && feet.y > 0 && feet.y < height);
-    assert.ok(camera.project(spot.x, spot.y, groundHeight(spot.x, spot.y) + 45).y < feet.y);
-    for (const [dx,dy] of [[-24,-12],[16,21]]) {
-      const x = spot.x + dx, y = spot.y + dy;
-      const screen = camera.project(x, y);
-      assert.ok(distance(camera.unproject(screen.x, screen.y), {x,y}) < .01);
+  for (const level of CHAPTERS) {
+    const heightAt = terrainFor(level.id);
+    const camera = createTerraceCamera(heightAt);
+    for (const spot of [level.start, ...level.landmarks, level.exit]) {
+      camera.snap();
+      camera.update(spot, width, height);
+      const feet = camera.project(spot.x, spot.y);
+      assert.deepEqual(feet, camera.project(spot.x, spot.y, heightAt(spot.x, spot.y)));
+      assert.ok(feet.x > 0 && feet.x < width && feet.y > 0 && feet.y < height);
+      assert.ok(camera.project(spot.x, spot.y, heightAt(spot.x, spot.y) + 45).y < feet.y);
+      for (const [dx,dy] of [[-24,-12],[16,21]]) {
+        const x = spot.x + dx, y = spot.y + dy;
+        const screen = camera.project(x, y);
+        assert.ok(distance(camera.unproject(screen.x, screen.y), {x,y}) < .01);
+      }
     }
   }
 }
@@ -73,12 +102,48 @@ for (let i=0; i<90; i++) {
   assert.ok(isWalkable(follower.x, follower.y));
 }
 assert.ok(follower.x > CEDAR_TRUNK.x + CEDAR_TRUNK.radius, 'the cub finds its way around the trunk');
-const { ground, props } = createTerraceWorld();
-for (const faces of [ground, props]) {
-  assert.ok(faces.length > 0);
-  for (const { points, color } of faces) {
-    assert.match(color, /^#[\da-f]{6}$/i);
-    assert.ok(points.length >= 3 && points.every(p => p.length === 3 && p.every(Number.isFinite)));
+function coversGroundPoint({ points }, x, y) {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [ax, ay] = points[i], [bx, by] = points[j];
+    if ((ay > y) !== (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) inside = !inside;
+  }
+  return inside;
+}
+for (const level of CHAPTERS) {
+  const world = createTerraceWorld(level.id);
+  const { ground, props } = world;
+  for (const faces of [ground, props]) {
+    assert.ok(faces.length > 0);
+    for (const { points, color } of faces) {
+      assert.match(color, /^#[\da-f]{6}$/i);
+      assert.ok(points.length >= 3 && points.every(p => p.length === 3 && p.every(Number.isFinite)));
+    }
+  }
+  const heightAt = terrainFor(level.id);
+  for (const face of ground.filter(face => !face.layer)) {
+    for (const [x, y, z] of face.points) {
+      if (x > 0 && x < WORLD.width && y > 0 && y < WORLD.height) {
+        assert.ok(Math.abs(z - heightAt(x, y)) < .001, 'the playable ground mesh matches the terrain used for movement');
+      }
+    }
+  }
+  for (const spot of [level.start, ...level.landmarks]) {
+    assert.equal((world.groundHeight ?? groundHeight)(spot.x, spot.y), heightAt(spot.x, spot.y));
+  }
+  // The route that collision and guidance follow must also be visible on the mesh.
+  const markings = ground.filter(face => face.layer > 0);
+  for (const route of level.routes) {
+    for (let i = 1; i < route.length; i++) {
+      const x = (route[i - 1].x + route[i].x) / 2, y = (route[i - 1].y + route[i].y) / 2;
+      assert.ok(markings.some(face => coversGroundPoint(face, x, y)),
+        `Chapter ${level.id} has no modeled path at ${x}, ${y}`);
+    }
+  }
+  for (const site of level.landmarks) {
+    const hasLandmark = props.some(({ points }) => points.some(([x, y, z]) =>
+      Math.hypot(x - site.x, y - site.y) < (level.trailRadius ?? 48) * 2 && z > heightAt(x, y) + 5));
+    assert.ok(hasLandmark, `${site.name} is missing its raised landmark`);
   }
 }
 
@@ -200,6 +265,10 @@ Object.assign(study.player, { x: stump.x, y: stump.y });
 stepGame(study, 0, 0, 0.5, true);
 assert.equal(stump.status, 'studying');
 assert.ok(stump.progress > 0 && stump.progress < 1);
+const studyCues = cuesAt(study, stump);
+assert.ok(studyCues.jobs.some(({ ground, foot }) => !ground && foot.y < studyCues.feet.y &&
+  distance(foot, studyCues.feet) < STUDY_RADIUS * studyCues.feet.scale),
+  'a studying landmark must display a cue above the trail');
 Object.assign(study.player, study.level.start);
 stepGame(study, 0, 0, PULSE_COOLDOWN);
 assert.equal(stump.status, 'ready');
@@ -213,6 +282,24 @@ assert.deepEqual(study.sites.map(s => s.status), ['done', 'ready', 'waiting']);
 // for Maya, and a downstream outlet cannot skip the dry stretch between them.
 const spring = newGame(3);
 const [eye, gate] = spring.sites;
+const elevation = ({ x, y }) => springGroundHeight(x, y);
+const outlets = [...spring.sites, spring.level.basinSurface];
+for (let i = 1; i < outlets.length; i++) {
+  assert.ok(elevation(outlets[i]) < elevation(outlets[i - 1]), 'successive water outlets lead downhill to the basin');
+}
+for (const channel of spring.level.waterPaths) {
+  let floor = elevation(channel[0]);
+  for (let i = 1; i < channel.length; i++) {
+    const a = channel[i - 1], b = channel[i];
+    const steps = Math.ceil(distance(a, b) / 4);
+    for (let step = 1; step <= steps; step++) {
+      const t = step / steps;
+      const z = springGroundHeight(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+      assert.ok(z <= floor + .01, 'the water cannot flow uphill within a channel');
+      floor = Math.min(floor, z);
+    }
+  }
+}
 assert.ok(!isWalkable(800, 430, 2), 'the remembered hillside terrace is outside the trail');
 assert.ok(!isWalkable(770, 810, 3), 'the middle of the stone pool is outside the bank path');
 Object.assign(spring.player, { x: gate.x, y: gate.y });
@@ -243,6 +330,7 @@ for (const chapter of [2, 3]) {
   const adventure = newGame(chapter);
   const completed = [];
   const delivered = [];
+  const seenWaterFronts = new Set();
   for (const path of adventure.level.routes) {
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1], b = path[i];
@@ -264,11 +352,21 @@ for (const chapter of [2, 3]) {
     if (adventure.progress !== before) completed.push(site.name);
     if (adventure.waterDelivered !== traced) delivered.push(adventure.waterDelivered);
     // Water travels in the carved rill. The lantern points Maya along its bank.
-    if (adventure.flow) assert.ok(isWalkable(point.x, point.y, chapter));
+    if (adventure.flow) {
+      assert.ok(isWalkable(point.x, point.y, chapter));
+      const flow = adventure.flow;
+      if (flow.progress > .5 && !seenWaterFronts.has(flow.segment)) {
+        const { jobs, feet } = cuesAt(adventure, flow);
+        assert.ok(jobs.some(job => job.ground && distance(job.foot, feet) < 5 * feet.scale),
+          'flowing water is anchored to the current front');
+        seenWaterFronts.add(flow.segment);
+      }
+    }
   }
   assert.ok(adventure.finished, 'chapter ' + chapter + ' must be completable by following its directions');
   assert.deepEqual(completed, adventure.level.landmarks.map(p => p.name));
   assert.deepEqual(delivered, chapter === 3 ? [1, 2, 3] : []);
+  assert.equal(seenWaterFronts.size, chapter === 3 ? 3 : 0);
   if (chapter === 2) assert.ok(distance(adventure.player, adventure.level.exit) <= 76);
   else assert.ok(distance(adventure.player, adventure.level.waterPaths.at(-1).at(-1)) <= 145);
   const replay = newGame(chapter);
@@ -307,12 +405,25 @@ stepGame(arrival, 0, 0, tick);
 assert.equal(arrival.waterDelivered, 3);
 assert.ok(arrival.finale, 'the third delivery starts the basin scene right at the inlet');
 assert.equal(arrival.finished, false, 'the restored basin is visible before the journal opens');
+for (const [w, h] of [[390, 844], [844, 390], [1280, 720]]) {
+  const camera = createTerraceCamera(springGroundHeight), basin = arrival.level.basinSurface;
+  camera.update(arrival.player, w, h, tick, true, basin, 1);
+  const rim = [-1,1].map(side => ({ x: basin.x + side * basin.radiusX, y: basin.y }));
+  for (const point of [arrival.player, basin, ...rim]) {
+    const screen = camera.project(point.x, point.y);
+    assert.ok(screen.x > 0 && screen.x < w && screen.y > 0 && screen.y < h,
+      'the final shot must frame both Maya and the restored pool');
+  }
+}
 const skip = structuredClone(arrival);
 const feet = { ...arrival.player };
 stepGame(arrival, 1, -1, BASIN_BEAT_DURATION - .1, true);
 assert.equal(arrival.finished, false);
 assert.deepEqual(arrival.player, feet);
 assert.equal(arrival.pulse, 0);
+const poolCues = cuesAt(arrival, arrival.level.basinSurface);
+assert.ok(poolCues.jobs.some(job => job.ground && distance(job.foot, poolCues.feet) < 5 * poolCues.feet.scale),
+  'the restored pool is visible inside the village basin');
 stepGame(arrival, -1, 1, .11, true);
 assert.ok(arrival.finished);
 assert.equal(arrival.finale.elapsed, BASIN_BEAT_DURATION);
@@ -322,3 +433,63 @@ assert.equal(skipFinale(skip), false, 'an ending can be skipped once per playthr
 assert.equal(newGame(3).finale, null);
 assert.equal(skipFinale(newGame(2)), false);
 console.log('Verified the final delivery objective, timed basin finale, frozen controls, and explicit skip.');
+
+// Exercise the same scene the browser starts, with WebGL unavailable. Keep the
+// actual terrain projection, cue drawing and CPU character rasterizer in the loop.
+function testCanvas() {
+  const canvas = {
+    width: 390, height: 844, clientWidth: 390, clientHeight: 844, blits: 0,
+    ownerDocument: { createElement: testCanvas },
+    getBoundingClientRect() { return { left: 0, top: 0 }; },
+    getContext(type) { return type === '2d' ? context : null; },
+  };
+  function checkNumbers(...args) {
+    for (const value of args) {
+      if (typeof value === 'number') assert.ok(Number.isFinite(value), 'Invalid projected coordinate');
+    }
+  }
+  function gradient(...coords) {
+    checkNumbers(...coords);
+    return { addColorStop: checkNumbers };
+  }
+  const context = new Proxy({
+    canvas, createRadialGradient: gradient, createLinearGradient: gradient,
+    drawImage(source, ...coords) { checkNumbers(...coords); canvas.blits++; },
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+  }, {
+    get(object, key) { return object[key] ?? checkNumbers; },
+    set(object, key, value) {
+      checkNumbers(value);
+      if (typeof value === 'string') assert.doesNotMatch(value, /NaN|Infinity/);
+      object[key] = value;
+      return true;
+    },
+  });
+  return canvas;
+}
+globalThis.window = { devicePixelRatio: 1 };
+try {
+  const display = testCanvas(), scene = createTerraceScene(display, {}, true);
+  for (const id of [2, 3, 2]) {
+    const run = newGame(id);
+    scene.setChapter(id);
+    scene.draw(run);
+    const { x, y } = scene.getPlayerScreen();
+    assert.ok(x > 0 && x < display.width && y > 0 && y < display.height);
+    assert.ok(scene.mouseMove(30, 0).x > 0);
+    assert.ok(scene.mouseMove(0, -30).y < 0);
+    Object.assign(run.player, { x: run.sites[0].x, y: run.sites[0].y });
+    stepGame(run, 0, 0, .4, true);
+    if (id === 2) assert.equal(run.sites[0].status, 'studying');
+    else assert.ok(run.flow.progress > 0);
+    const before = display.blits;
+    scene.draw(run, tick);
+    // With no supplied backdrop or WebGL surface, this blit is Maya's 3D mesh.
+    assert.ok(display.blits > before, 'Maya remains visible during chapter interactions');
+  }
+  scene.draw({ ...arrival, finished: false, finale: { elapsed: BASIN_BEAT_DURATION / 2 } });
+} finally {
+  delete globalThis.window;
+}
+console.log('Verified chapter terrain, projected input, and software 3D rendering across chapter switches.');

@@ -55,6 +55,7 @@ precision highp float;
 uniform vec3 uEye;
 uniform vec4 uLamp;
 uniform float uFocusDepth;
+uniform float uDaylight;
 uniform highp sampler2DShadow uSun;
 uniform highp sampler2DShadow uMovingSun;
 uniform bool uMoving;
@@ -101,6 +102,7 @@ void main() {
   float incidence = max(dot(n,key),0.0);
   float direct = incidence * sunlight(vPosition,incidence);
   vec3 skyFill = vec3(.64,.73,.82) + max(0.0,n.z)*vec3(.065,.07,.065);
+  skyFill += uDaylight * vec3(.10,.07,.025);
   vec3 material = vColor;
   if (character) {
     // Soft bounce from the open valley separates a turned cheek, braid or ear
@@ -112,13 +114,13 @@ void main() {
   vec3 light = uLamp.xyz-vPosition;
   float distanceToLamp = length(light);
   float radius = mix(97.0,221.0,uLamp.w);
-  float falloff = 1.0-smoothstep(0.0,radius,distanceToLamp);
+  float falloff = uLamp.w < 0.0 ? 0.0 : 1.0-smoothstep(0.0,radius,distanceToLamp);
   float grazing = .23 + .77*max(dot(n,light/max(.01,distanceToLamp)),0.0);
   color *= mix(vec3(.84,.89,.97),vec3(1.0),falloff);
   vec3 torchResponse = character ? vec3(.30,.17,.065) * (.45+material*.55) : vec3(.58,.31,.085);
   color += torchResponse * falloff*falloff*grazing*(1.0+uLamp.w*.68);
   float haze = smoothstep(145.0,1130.0,vDepth-uFocusDepth);
-  color = mix(color,vec3(.36,.46,.49),.53*haze);
+  color = mix(color,vec3(.36,.46,.49)+uDaylight*vec3(.18,.12,.04),.53*haze);
   // Only the outskirts of the mesh dissolve into the illustrated mountains.
   // The play space is opaque; the colour target carries premultiplied alpha.
   float coverage = smoothstep(-195.0,55.0,vPosition.y)
@@ -460,10 +462,11 @@ function drawActors(gl, actor, jobs, frame, maxSize) {
 function initialize(gl, world, document) {
   const surface = program(gl,surfaceVertex,surfaceFragment);
   const actors = program(gl,actorVertex,actorFragment);
-  const set = geometry(gl,world);
+  let set = geometry(gl,world);
   const maxSize = Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE));
   const sun = program(gl,shadowVertex,shadowFragment);
-  const shadowMap = bakeSun(gl,set,sun,maxSize), brush = pigmentTexture(gl);
+  let shadowMap = bakeSun(gl,set,sun,maxSize);
+  const brush = pigmentTexture(gl);
   const uploadCharacters = characterStream(gl);
   let movingShadow;
   const atlas = document.createElement('canvas');
@@ -475,6 +478,19 @@ function initialize(gl, world, document) {
   const scene = gl.createFramebuffer(), groundCopy = gl.createFramebuffer();
   const renderLimit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
   let allocatedWidth = 0, allocatedHeight = 0;
+
+  function setWorld(world) {
+    gl.deleteVertexArray(set.vao);
+    gl.deleteBuffer(set.buffer);
+    gl.deleteTexture(shadowMap);
+    if (movingShadow) {
+      gl.deleteFramebuffer(movingShadow.target);
+      gl.deleteTexture(movingShadow.map);
+      movingShadow = null;
+    }
+    set = geometry(gl,world);
+    shadowMap = bakeSun(gl,set,sun,maxSize);
+  }
 
   function resize(width,height) {
     if (width === allocatedWidth && height === allocatedHeight) return;
@@ -532,8 +548,10 @@ function initialize(gl, world, document) {
     gl.uniform1i(u.uSun,2); gl.uniform1i(u.uPigment,3);
     gl.uniform1i(u.uMovingSun,4); gl.uniform1i(u.uMoving,pose ? 1 : 0);
     gl.uniform3f(u.uEye,view.eyeX,view.eyeY,view.eyeHeight);
-    gl.uniform4f(u.uLamp,lamp.x,lamp.y,lamp.z,Math.min(1,Math.max(0,lamp.pulse)));
+    if (lamp) gl.uniform4f(u.uLamp,lamp.x,lamp.y,lamp.z,lamp.pulse);
+    else gl.uniform4f(u.uLamp,0,0,0,-1);
     gl.uniform1f(u.uFocusDepth,camera.project(player.x,player.y).depth);
+    gl.uniform1f(u.uDaylight,frame.daylight);
     gl.bindVertexArray(set.vao);
     gl.drawArrays(gl.TRIANGLES,0,set.floor);
     gl.depthMask(false);
@@ -562,7 +580,7 @@ function initialize(gl, world, document) {
     ctx.drawImage(gl.canvas,0,0,width,height);
     return true;
   }
-  return draw;
+  return { draw, setWorld };
 }
 
 export function createTerraceSurface(world,canvas2D) {
@@ -580,9 +598,16 @@ export function createTerraceSurface(world,canvas2D) {
   canvas.addEventListener('webglcontextlost',event => { event.preventDefault(); render = null; });
   canvas.addEventListener('webglcontextrestored',restore);
   return {
+    get available() { return Boolean(render) && !gl.isContextLost(); },
+    setWorld(nextWorld) {
+      world = nextWorld;
+      if (!render || gl.isContextLost()) return;
+      try { render.setWorld(world); }
+      catch (error) { console.warn('Terrace graphics unavailable.',error.message); render = null; }
+    },
     draw(ctx,camera,jobs,frame) {
       if (!render || gl.isContextLost()) return false;
-      try { return render(ctx,camera,jobs,frame); }
+      try { return render.draw(ctx,camera,jobs,frame); }
       catch (error) { console.warn('Terrace graphics unavailable.',error.message); render = null; return false; }
     },
   };

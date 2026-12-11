@@ -64,7 +64,7 @@ const villageBasin = { ...mapPoint(463, 539), name: 'Village basin' };
 const spring = {
   id: 3, title: 'The Forgotten Spring', trailRadius: 32, clearingRadius: 41,
   start: villageBasin, exit: villageBasin,
-  basinSurface: mapPoint(465, 486),
+  basinSurface: { ...mapPoint(465, 486), radiusX: 124, radiusY: 46 },
   landmarks: [
     { ...mapPoint(485, 143), name: 'Spring Eye', kind: 'spring' },
     { ...mapPoint(165, 287), name: 'Moss Gate', kind: 'gate' },
