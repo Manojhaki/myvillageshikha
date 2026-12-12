@@ -4,6 +4,8 @@ import {
 } from './trail.js';
 import { createTrailCharacters } from './trail-characters.js';
 import { drawMeshCharacter } from './character-raster.js';
+import { createValleyMagic } from './valley-magic.js';
+import { terraceCues } from './terrace-actors.js';
 
 const turn = Math.PI * 2;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -324,7 +326,7 @@ function paintCharacter(ctx, model, lamp, pixelRatio) {
       return {x,y:base.y+.66*dy-.88*rise,depth:1000-.88*dy-.66*rise,scale:1};
     },
   };
-  if (model.emitter) {
+  if (model.emitter && lamp) {
     const light=camera.project(lamp.x,lamp.y,lamp.z);
     glow(ctx,light.x,light.y,18,'rgba(255,205,112,.23)','rgba(247,178,65,.08)','rgba(247,178,65,0)');
   }
@@ -368,6 +370,11 @@ const fireflies = Array.from({length: 56}, (_, i) => ({
 export function createScene(canvas, images, reducedMotion = false) {
   const ctx = canvas.getContext('2d', { alpha: false });
   const updateCharacters = createTrailCharacters();
+  const magic = createValleyMagic();
+  const mapCamera = {
+    groundHeight: () => 0,
+    project: (x,y,z=0) => ({x, y:y-.88*z, depth:2000-y, scale:1}),
+  };
   let left = 0, top = 0, baseScale = 1, screenX = 0, screenY = 0;
   let previousGame, needsSnap = true, guide, guideRefresh = -1, guideState = '';
   let channels = [];
@@ -441,12 +448,13 @@ export function createScene(canvas, images, reducedMotion = false) {
     needsSnap = false;
     screenX = (player.x-left)*scale; screenY = (player.y-top)*scale;
     const t = reducedMotion ? 0 : game.time;
-    const cast = updateCharacters(game, {project:() => ({scale})}, dt, reducedMotion, true);
+    const cast = updateCharacters(game, mapCamera, dt, reducedMotion, true);
+    cast.push(...magic(game,mapCamera,reducedMotion));
     const inView = (x,y,margin=65) => x>left-margin && y>top-margin && x<left+visibleWidth+margin && y<top+visibleHeight+margin;
 
     ctx.setTransform(dpr*scale,0,0,dpr*scale,-left*dpr*scale,-top*dpr*scale);
     ctx.imageSmoothingEnabled = true;
-    const background = chapter === 1 ? images.map : water ? images.spring : images.remembered;
+    const background = images[chapter] ?? (chapter === 1 ? images.map : water ? images.spring : images.remembered);
     ctx.drawImage(background, 0, 0, WORLD.width, WORLD.height);
     ctx.fillStyle = chapter === 1 ? 'rgba(12, 27, 49, .17)' : water ? 'rgba(27, 62, 64, .055)' : 'rgba(90, 57, 25, .04)';
     ctx.fillRect(left, top, visibleWidth, visibleHeight);
@@ -456,19 +464,20 @@ export function createScene(canvas, images, reducedMotion = false) {
     } else {
       if (water) drawWater(ctx,channels,game,t);
       if (finale) drawBasinRipples(ctx,basin,finale.elapsed,reducedMotion);
-      const readyToReturn = !water && game.progress === sites.length;
+      const readyToReturn = !game.level.explore && !water && game.progress === sites.length;
       const exit = game.level.exit;
       if (readyToReturn && inView(exit.x,exit.y)) drawDestination(ctx,exit,water,t);
     }
 
-    const state = (chapter === 1 ? game.cubs : sites).map(actor=>actor.status).join('/') + game.waterDelivered;
-    if (!game.finished && !finale) {
+    const state = game.level.explore ? game.pinned : (chapter === 1 ? game.cubs : sites).map(actor=>actor.status).join('/') + game.waterDelivered;
+    if (game.level.explore && !game.pinned) guide = null;
+    else if (!game.finished && !finale) {
       if (game.time>=guideRefresh || state!==guideState || !guide) {
         guide=waypoint(game); guideRefresh=game.time+.12; guideState=state;
       }
-      drawGuide(ctx,player,guide,t);
+      if (!game.level.explore) drawGuide(ctx,player,guide,t);
     }
-    drawPulse(ctx,player,game.pulse,reducedMotion,chapter);
+    if (!game.level.explore) drawPulse(ctx,player,game.pulse,reducedMotion,chapter);
 
     const sample = game.time-lastTrailTime >= .12 || lastTrailTime < 0;
     for (const wisp of game.wisps) {
@@ -483,14 +492,17 @@ export function createScene(canvas, images, reducedMotion = false) {
     if (sample) lastTrailTime=game.time;
 
     // Ground contacts set the drawing order with the illustrated landmarks.
-    const actors = [...sites, ...cast.map(model => ({...model.anchor,model}))].sort((a,b)=>a.y-b.y);
+    const actors = [...(game.level.explore ? [] : sites), ...cast.map(model => ({...model.anchor,model}))].sort((a,b)=>a.y-b.y);
     const lamp = cast[0].emitter && {...cast[0].emitter,pulse:game.pulse/PULSE_DURATION};
+    const cues = game.level.explore ? terraceCues(game,mapCamera,reducedMotion,guide,lamp) : [];
+    for (const cue of cues) if (cue.ground) cue.draw(ctx);
     for (const actor of actors) {
       if (!inView(actor.x,actor.y,95)) continue;
       if (actor.model) paintCharacter(ctx, actor.model, lamp, Math.min(2,dpr*scale));
       else if (water) drawWaterControl(ctx,actor,t);
       else drawSiteBadge(ctx,actor.x-15,actor.y-38,actor.status,actor.progress,false,t);
     }
+    for (const cue of cues) if (!cue.ground) cue.draw(ctx);
     for (const fly of fireflies) {
       if (!inView(fly.x,fly.y,8)) continue;
       const light = (Math.sin(t*1.15+fly.phase)+1)/2;

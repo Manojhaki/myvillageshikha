@@ -1,4 +1,8 @@
 import { WORLD, HOME, LANDMARKS, ROUTES, CHAPTERS, chapterConfig } from './chapters.js';
+import { exploreDestination, startExploring, updateExploration, updatePower, exploreAction, exploreHint, greet } from './explore.js';
+import { heroes } from './heroes.js';
+import { groundHeight } from './terrace-camera.js';
+import { springGroundHeight } from './chapter-elevation.js';
 import { buildNavigation } from './navigation.js';
 export { WORLD, HOME, LANDMARKS, ROUTES, CHAPTERS, chapterConfig };
 
@@ -19,6 +23,7 @@ const cubSpeed = 222;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const navigation = new Map(CHAPTERS.map(level => {
   const clearings = [
+    ...(level.clearings ?? []),
     { ...level.start, radius: level.clearingRadius ?? HOME_RADIUS },
     { ...level.exit, radius: level.clearingRadius ?? HOME_RADIUS },
     ...level.landmarks.map(p => ({ ...p, radius: level.clearingRadius ?? 66 })),
@@ -48,20 +53,28 @@ function moveMist(game) {
   }
 }
 
-export function newGame(chapter = 1) {
+export function chooseHero(game, id) {
+  if (!Object.hasOwn(heroes,id)) throw new RangeError('Unknown trail character');
+  game.hero = id;
+  return game;
+}
+
+export function newGame(chapter = 1, hero = 'maya', restored = [], memories = []) {
   const level = chapterConfig(chapter);
   const game = {
-    chapter, level, progress: 0, waterDelivered: 0, flow: null, finale: null,
-    player: { x: level.start.x, y: level.start.y, facing: 'up', walking: false },
+    gift:null, giftNumber:0, giftWait:0,
+    chapter, level, pinned:null, discovered:false, boost:0, recharge:PULSE_COOLDOWN, progress: 0, waterDelivered: 0, flow: null, finale: null,
+    player: { x: level.start.x, y: level.start.y, facing: 'up', walking: false, vx:0, vy:0, distance:0 },
     cubs: chapter === 1 ? LANDMARKS.map(({ x, y }, place) => ({ x, y, place, status: 'lost' })) : [],
     wisps: chapter === 1 ? patrols.map((p, place) => ({ x: p.x, y: p.y, place, dispelled: 0 })) : [],
     sites: chapter === 1 ? [] : level.landmarks.map((site, i) => ({
-      ...site, status: i === 0 ? 'ready' : 'waiting', progress: 0,
+      ...site, status: i === 0 || level.freeOrder ? 'ready' : 'waiting', progress: 0,
     })),
     time: 0, cooldown: 0, pulse: 0, finished: false, message: '', messageUntil: 0,
   };
   moveMist(game);
-  return game;
+  if(level.explore)startExploring(game,restored,memories);
+  return chooseHero(game,hero);
 }
 
 function say(game, message) {
@@ -69,17 +82,80 @@ function say(game, message) {
   game.messageUntil = game.time + 3.2;
 }
 
-function canCallCub(player, cub) {
-  return (cub.status === 'lost' || cub.status === 'scared') && distance(player, cub) <= LANTERN_RADIUS;
+export function reach(game) {
+  const base = game.chapter === 1 ? LANTERN_RADIUS : game.chapter === 3 ? OUTLET_RADIUS : STUDY_RADIUS;
+  return base * (game.hero === 'mukunda' ? 1.55 : 1);
+}
+
+function canCallCub(game, cub) {
+  return (cub.status === 'lost' || cub.status === 'scared') && distance(game.player, cub) <= reach(game);
 }
 
 function withinSiteReach(game, site) {
-  return distance(game.player, site) <= (game.chapter === 2 ? STUDY_RADIUS : OUTLET_RADIUS);
+  return distance(game.player, site) <= reach(game);
+}
+
+// A pin only steers the guide. Walking up to another station still works.
+function nextStation(game, interaction=false) {
+  const available = game.sites.filter(site => site.status !== 'done');
+  const nearest = available.sort((a,b) => distance(game.player,a) - distance(game.player,b))[0];
+  if (interaction && nearest && withinSiteReach(game,nearest)) return nearest;
+  if (game.pinned === 'lookout' && !game.discovered) return game.level.lookout;
+  return available.find(site => site.name === game.pinned) ?? nearest ?? game.level.exit;
+}
+
+function playStation(game) {
+  const site = nextStation(game,true);
+  if (!site.status || !withinSiteReach(game,site)) return;
+  if (game.chapter === 5) {
+    // A second tap answers each sounded beat. There is no timeout for
+    // players using the visual count, but answering on beat earns a burst.
+    const elapsed = game.time - (site.lastBeat ?? -Infinity);
+    site.lastBeat = game.time;
+    site.hits = (site.hits ?? 0) + 1;
+    site.progress = site.hits / site.beats;
+    if (elapsed <= 1.25) game.boost = 4;
+    game.cooldown = game.recharge = .75;
+    if (site.hits < site.beats) {
+      site.status = 'studying';
+      say(game, 'Beat ' + site.hits + ' of ' + site.beats + ' · Tap again when the ring fills.');
+      return;
+    }
+    say(game,site.name + (elapsed <= 1.25 ? ' · In time! A tailwind lifts you.' : ' answers your call.'));
+  } else {
+    say(game,site.crop + ' packed in the doko.');
+  }
+  site.status = 'done';
+  site.progress = 1;
+  game.progress++;
+  if (game.pinned === site.name) game.pinned = null;
+}
+
+function visitValley(game) {
+  for (const site of game.sites) {
+    if (!site.greeted && site.status==='ready' && site.host!==game.hero &&
+        distance(game.player,site)<115 && game.messageUntil<=game.time) {
+      site.greeted=true;
+      say(game,site.greeting);
+    }
+  }
+  if (!game.discovered && distance(game.player,game.level.lookout)<65) {
+    game.discovered = true;
+    if (game.pinned === 'lookout') game.pinned = null;
+    say(game,'You found the little owl! A new page for the journal.');
+  }
+  if (game.progress === game.sites.length) finishAtExit(game, 'Everyone is here.');
 }
 
 export function lanternAction(game) {
+  if(game.level.explore)return exploreAction(game);
   if (game.cooldown > 0 && game.lastLanternAction) return game.lastLanternAction;
-  if (game.chapter === 1) return game.cubs.some(cub => canCallCub(game.player, cub)) ? 'Call cub' : 'Shine';
+  if (game.chapter === 1) return game.cubs.some(cub => canCallCub(game, cub)) ? 'Call cub' : 'Shine';
+  if (game.level.freeOrder) {
+    const spot = nextStation(game,true);
+    if (spot.status && withinSiteReach(game,spot)) return game.chapter === 4 ? 'Gather' : 'Beat';
+    return 'Shine';
+  }
   const site = game.sites[game.progress];
   if (!game.flow && site?.status === 'ready' && withinSiteReach(game, site)) {
     return game.chapter === 2 ? 'Sketch' : 'Open outlet';
@@ -99,7 +175,7 @@ function lightSite(game) {
   if (site.status !== 'ready') return;
   if (game.chapter === 2) {
     site.status = 'studying';
-    say(game, 'Stay close while Maya sketches.');
+    say(game, 'Stay close to finish the sketch.');
   } else {
     // Each outlet releases the next section of stream. The second and third
     // outlets stay closed until water actually reaches them.
@@ -116,20 +192,22 @@ function lightSite(game) {
 function pulseLantern(game) {
   game.lastLanternAction = lanternAction(game);
   game.pulse = PULSE_DURATION;
-  game.cooldown = PULSE_COOLDOWN;
+  game.cooldown = game.recharge = PULSE_COOLDOWN * (game.hero === 'aama' ? .5 : 1);
+  if (game.level.explore) return greet(game);
+  if (game.level.freeOrder) return playStation(game);
   if (game.chapter !== 1) {
     lightSite(game);
     return;
   }
   let called = 0, cleared = false;
   for (const wisp of game.wisps) {
-    if (distance(game.player, wisp) <= LANTERN_RADIUS + MIST_RADIUS) {
-      wisp.dispelled = 3.8;
+    if (distance(game.player, wisp) <= reach(game) + MIST_RADIUS) {
+      wisp.dispelled = game.hero === 'aama' ? 7.6 : 3.8;
       cleared = true;
     }
   }
   for (const cub of game.cubs) {
-    if (canCallCub(game.player, cub)) {
+    if (canCallCub(game, cub)) {
       cub.status = 'following';
       called++;
     }
@@ -150,7 +228,7 @@ function updateCubs(game, dt) {
       const guide = navigation.get(1).nextTurn(cub, destination);
       const length = distance(cub, guide);
       if (length > 0.01) {
-        const scale = Math.min(length, room, dt * cubSpeed) / length;
+        const scale = Math.min(length, room, dt * (game.hero==='pintu' ? cubSpeed*1.23 : cubSpeed)) / length;
         navigation.get(1).move(cub, cub.x + (guide.x - cub.x) * scale, cub.y + (guide.y - cub.y) * scale);
       }
     }
@@ -159,7 +237,7 @@ function updateCubs(game, dt) {
       cub.x = HOME.x + (cub.place - 1) * 30;
       cub.y = HOME.y + 24;
       say(game, 'One more cub safe at home.');
-    } else if (game.wisps.some(w => w.dispelled === 0 && distance(cub, w) <= MIST_RADIUS)) {
+    } else if (game.hero !== 'bhumi' && game.wisps.some(w => w.dispelled === 0 && distance(cub, w) <= MIST_RADIUS)) {
       cub.status = 'scared';
       say(game, 'A cub is hiding in the mist. Call it back with your lantern.');
     } else {
@@ -199,17 +277,17 @@ function advanceFinale(game, dt) {
 function updateSketch(game, dt) {
   const site = game.sites[game.progress];
   if (!site) {
-    finishAtExit(game, 'Maya reaches the ridge with all three sketches.');
+    finishAtExit(game, 'All three sketches reached the ridge.');
     return;
   }
   if (site.status !== 'studying') return;
-  if (distance(game.player, site) > STUDY_RADIUS) {
+  if (!withinSiteReach(game,site)) {
     site.status = 'ready';
     site.progress = 0;
     say(game, 'Come closer and shine to finish the sketch.');
     return;
   }
-  site.progress = Math.min(1, site.progress + dt / studyDuration);
+  site.progress = Math.min(1, site.progress + dt * (game.hero === 'maya' ? 2 : 1) / studyDuration);
   if (site.progress === 1) {
     site.status = 'done';
     game.progress++;
@@ -260,6 +338,32 @@ function facingDirection(dx, dy) {
   return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
 }
 
+// Integrate a damped velocity analytically, including the distance travelled
+// during acceleration. Discard the blocked component after a glancing hit.
+function walk(game,dx,dy,dt) {
+  const p = game.player, {x,y} = p;
+  const terrain = game.chapter === 3 ? springGroundHeight : groundHeight;
+  const grade = (terrain(x+dx*6,y+dy*6)-terrain(x,y))/6;
+  const burden = game.chapter === 4 ? .065 * game.progress : 0;
+  const resistance = game.hero === 'bhumi' ? 0 : burden + Math.max(0,grade-.12)*.95;
+  const pace = playerSpeed * (game.hero === 'pintu' ? 1.33 : 1) * (1-resistance) * (game.boost>0 ? 1.22 : 1);
+  const damping = dx || dy ? 13 : 23;
+  const blend = -Math.expm1(-damping*dt);
+  const ax = (dx*pace-p.vx)*blend, ay = (dy*pace-p.vy)*blend;
+  const toX = x+dx*pace*dt-ax/damping, toY = y+dy*pace*dt-ay/damping;
+  p.vx += ax; p.vy += ay;
+  navigation.get(game.chapter).move(p,toX,toY);
+  const nx = toX-p.x, ny = toY-p.y;
+  const length2 = nx*nx+ny*ny;
+  if (length2 > 1e-10) {
+    const block = Math.max(0,(p.vx*nx+p.vy*ny)/length2);
+    p.vx -= block*nx; p.vy -= block*ny;
+  }
+  const travel = Math.hypot(x-p.x,y-p.y);
+  p.walking = travel > 2*dt;
+  p.distance += travel;
+}
+
 export function stepGame(game, dx = 0, dy = 0, dt = 0, pulsePressed = false) {
   if (game.finished || !Number.isFinite(dt) || dt < 0) return game;
   if (game.finale) {
@@ -281,11 +385,13 @@ export function stepGame(game, dx = 0, dy = 0, dt = 0, pulsePressed = false) {
     game.pulse = Math.max(0, game.pulse - slice);
     for (const wisp of game.wisps) wisp.dispelled = Math.max(0, wisp.dispelled - slice);
     moveMist(game);
-    const player = game.player, x = player.x, y = player.y;
-    navigation.get(game.chapter).move(player, x + dx * slice * playerSpeed, y + dy * slice * playerSpeed);
-    player.walking = Math.abs(x - player.x) + Math.abs(y - player.y) > 0.001;
+    game.boost = Math.max(0,game.boost-slice);
+    walk(game,dx,dy,slice);
+    updatePower(game,slice);
     if (game.chapter === 1) updateCubs(game, slice);
     else if (game.chapter === 2) updateSketch(game, slice);
+    else if (game.level.explore) updateExploration(game,navigation.get(game.chapter),slice);
+    else if (game.level.freeOrder) visitValley(game);
     else {
       updateWater(game, slice);
       if (game.finale) {
@@ -307,12 +413,16 @@ function nearestCub(game, status) {
 }
 
 export function objective(game) {
+  if(game.level.explore) {
+    const goal=exploreDestination(game);
+    return goal ? {x:goal.x,y:goal.y,label:goal.name} : {x:game.player.x,y:game.player.y,label:'Explore Shikha'};
+  }
   if (game.flow) {
     const label = game.flow.segment === game.level.waterPaths.length - 1 ? 'Walk the water home' : 'Follow the water';
     return { x: game.flow.x, y: game.flow.y, label };
   }
   if (game.chapter !== 1) {
-    const destination = game.sites[game.progress] || game.level.exit;
+    const destination = game.level.freeOrder ? nextStation(game) : game.sites[game.progress] || game.level.exit;
     return { x: destination.x, y: destination.y, label: destination.name };
   }
   const scared = nearestCub(game, 'scared');
@@ -323,13 +433,22 @@ export function objective(game) {
 }
 
 export function chapterHint(game) {
+  if(game.level.explore)return exploreHint(game);
   const goal = objective(game);
   if (game.chapter === 1) {
-    const canCall = game.cubs.some(cub => canCallCub(game.player, cub));
+    const canCall = game.cubs.some(cub => canCallCub(game, cub));
     if (canCall) return 'Shine your lantern to call the cub';
     if (goal.label === 'Village home') return 'Guide the cubs home';
     if (goal.label === 'Call back the cub' || game.finished) return goal.label;
     return 'Find a cub · ' + goal.label;
+  }
+  if (game.level.freeOrder) {
+    const site = nextStation(game,true);
+    if (site === game.level.lookout) return 'Explore · ' + site.name;
+    if (site === game.level.exit) return 'Return to ' + site.name;
+    if (!withinSiteReach(game,site)) return 'Explore · ' + site.name;
+    if (game.chapter === 4) return 'Gather ' + site.crop.toLowerCase();
+    return 'Beat ' + (site.hits ?? 0) + ' / ' + site.beats + ' · ' + site.name;
   }
   if (game.flow) {
     if (game.flow.segment === game.level.waterPaths.length - 1) return goal.label;
@@ -339,7 +458,7 @@ export function chapterHint(game) {
   if (game.finale) return 'Fresh water reaches the basin';
   const site = game.sites[game.progress];
   if (!site) return game.chapter === 2 ? 'Reach the ridge shelter' : 'Return to the village basin';
-  if (site.status === 'studying') return 'Stay close while Maya sketches';
+  if (site.status === 'studying') return 'Stay close to finish the sketch';
   if (game.chapter === 2) {
     return withinSiteReach(game, site) ? 'Sketch ' + site.name : 'Find ' + site.name;
   }

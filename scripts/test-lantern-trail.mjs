@@ -5,11 +5,14 @@ import { springGroundHeight } from '../docs/game/chapter-elevation.js';
 import { createTerraceWorld } from '../docs/game/terrace-world.js';
 import { createTerraceScene } from '../docs/game/terrace-scene.js';
 import { terraceCues } from '../docs/game/terrace-actors.js';
+import { heroes } from '../docs/game/heroes.js';
 import { createTrailCharacters } from '../docs/game/trail-characters.js';
-import { CEDAR_TRUNK, CHAPTERS, WORLD } from '../docs/game/chapters.js';
+import { CEDAR_TRUNK, CHAPTERS, EXPLORE, WORLD } from '../docs/game/chapters.js';
+import { usePower } from '../docs/game/explore.js';
+import { createValleyMagic } from '../docs/game/valley-magic.js';
 import {
   HOME, LANDMARKS, LANTERN_RADIUS, PULSE_COOLDOWN, PULSE_DURATION, ROUTES, STUDY_RADIUS, OUTLET_RADIUS,
-  BASIN_BEAT_DURATION, chapterHint, isWalkable, lanternAction, newGame, objective, skipFinale, stepGame, waypoint,
+  BASIN_BEAT_DURATION, chapterHint, chooseHero, isWalkable, lanternAction, newGame, objective, skipFinale, stepGame, waypoint,
 } from '../docs/game/trail.js';
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -471,7 +474,7 @@ function testCanvas() {
 globalThis.window = { devicePixelRatio: 1 };
 try {
   const display = testCanvas(), scene = createTerraceScene(display, {}, true);
-  for (const id of [2, 3, 2]) {
+  for (const id of [2, 3, 4, 5, 2]) {
     const run = newGame(id);
     scene.setChapter(id);
     scene.draw(run);
@@ -482,7 +485,9 @@ try {
     Object.assign(run.player, { x: run.sites[0].x, y: run.sites[0].y });
     stepGame(run, 0, 0, .4, true);
     if (id === 2) assert.equal(run.sites[0].status, 'studying');
-    else assert.ok(run.flow.progress > 0);
+    else if(id===3) assert.ok(run.flow.progress > 0);
+    else if(id===4) assert.equal(run.progress,1);
+    else assert.equal(run.sites[0].hits,1);
     const before = display.blits;
     scene.draw(run, tick);
     // With no supplied backdrop or WebGL surface, this blit is Maya's 3D mesh.
@@ -493,3 +498,198 @@ try {
   delete globalThis.window;
 }
 console.log('Verified chapter terrain, projected input, and software 3D rendering across chapter switches.');
+
+// Drive the same guide, movement and contextual actions used by the HUD.
+// Check the detour and each possible first destination with every ability.
+for (const id of Object.keys(heroes)) {
+  for (const chapter of [4,5]) {
+    for (const pin of [null, 'lookout', 0, 1, 2]) {
+      const run=newGame(chapter,id);
+      run.pinned=typeof pin==='number'?run.sites[pin].name:pin;
+      const expected=run.pinned;
+      const order=[];
+      for(let frame=0;frame<3000&&!run.finished;frame++) {
+        const goal=waypoint(run), prev=run.progress;
+        const dx=goal.x-run.player.x,dy=goal.y-run.player.y;
+        const gap=Math.hypot(dx,dy);
+        const atSite=run.sites.find(s=>s.name===goal.label);
+        const stop=gap<4 || (atSite && gap<57);
+        const act=stop && atSite && !run.cooldown;
+        if(act)assert.equal(lanternAction(run),chapter===4?'Gather':'Beat');
+        stepGame(run,stop?0:dx/gap,stop?0:dy/gap,tick,act);
+        if(prev<run.progress)order.push(goal.label);
+        assert.ok(isWalkable(run.player.x,run.player.y,chapter));
+      }
+      const label=id+' on chapter '+chapter+' via '+expected;
+      assert.ok(run.finished,label+' reaches the end');
+      assert.equal(new Set(order).size,3,label+' visits all three destinations');
+      if(pin==='lookout')assert.ok(run.discovered,label+' finds the hidden owl');
+      if(typeof pin==='number')assert.equal(order[0],expected,label+' follows the pin');
+      if(chapter===5)for(const s of run.sites)assert.equal(s.hits,s.beats);
+    }
+  }
+}
+
+// A switch changes the geometry even on a motion-reduced frame. It cannot
+// reset the chapter or bypass an active cooldown.
+{
+  const run=newGame(4), camera=createTerraceCamera(), cast=createTrailCharacters();
+  Object.assign(run.player,{x:run.sites[2].x,y:run.sites[2].y});
+  stepGame(run,0,0,0,true);
+  camera.update(run.player,390,844);
+  const shapes=new Set();
+  for(const id of Object.keys(heroes)) {
+    chooseHero(run,id);
+    const [mesh]=cast(run,camera,tick,true);
+    shapes.add(mesh.count);
+    assert.ok(mesh.emitter && mesh.positions.every(Number.isFinite));
+    assert.ok(mesh.normals.every(Number.isFinite));
+    assert.equal(run.progress,1);
+    assert.equal(run.sites[2].status,'done');
+    assert.equal(run.cooldown,PULSE_COOLDOWN);
+    cuesAt(run,run.player);
+  }
+  assert.equal(shapes.size,Object.keys(heroes).length);
+  assert.throws(()=>chooseHero(run,'unknown'),RangeError);
+}
+{
+  const boy=newGame(1,'mukunda');
+  Object.assign(boy.player,{x:boy.cubs[0].x+180,y:boy.cubs[0].y});
+  assert.equal(lanternAction(boy),'Call cub');
+  chooseHero(boy,'maya');
+  assert.equal(lanternAction(boy),'Shine');
+  const elder=newGame(1,'aama');
+  stepGame(elder,0,0,0,true);
+  assert.equal(elder.cooldown,PULSE_COOLDOWN/2);
+  function travel(hero,weight) {
+    const run=newGame(4,hero);
+    run.progress=weight;
+    stepGame(run,-1,0,.27);
+    const walking=run.player.x;
+    stepGame(run,0,0,.4);
+    assert.ok(run.player.x<walking && walking-run.player.x<12 && !run.player.walking);
+    return run.level.start.x-walking;
+  }
+  assert.ok(travel('pintu',0)>travel('maya',0)*1.3);
+  assert.ok(travel('bhumi',2)>travel('maya',2));
+  assert.equal(travel('bhumi',0),travel('bhumi',2));
+  const beat=newGame(5);
+  Object.assign(beat.player,{x:beat.sites[0].x,y:beat.sites[0].y});
+  stepGame(beat,0,0,.3,true);
+  stepGame(beat,0,0,.5,true);
+  assert.equal(beat.progress,0);
+  stepGame(beat,0,0,tick,true);
+  assert.equal(beat.progress,1);
+  assert.ok(beat.boost>0);
+}
+console.log('Verified all five heroes, switching, load and momentum, drum timing, map pins and both open routes.');
+
+// A moving camera or a changing ground height must not hide a frozen pose.
+// Inspect the actual heights of the vertices above a flat floor at 120 Hz.
+for (const id of Object.keys(heroes)) {
+  const run = newGame(EXPLORE, id);
+  const cast = createTrailCharacters(), camera = createTerraceCamera(() => 0);
+  const poses = new Set();
+  for (let i = 0; i < 36; i++) {
+    stepGame(run, -1, 0, 1/120);
+    camera.update(run.player, 1100, 730);
+    const [body] = cast(run, camera, 1/120, false);
+    const heights = [];
+    for (let j = 2; j < body.count * 3; j += 171) heights.push(body.positions[j].toFixed(4));
+    poses.add(heights.join(','));
+  }
+  assert.ok(poses.size >= 30, id+' updates between key poses at 120 Hz');
+  assert.ok(usePower(run));
+  assert.equal(usePower(run), false, 'repeated presses respect the power cooldown');
+  stepGame(run, 0, 0, .55);
+  const magic = createValleyMagic();
+  for (const reduced of [false,true]) {
+    const [effect] = magic(run, camera, reduced);
+    assert.ok(effect.count > 0 && effect.positions.every(Number.isFinite), id+' has a visible gift');
+  }
+}
+
+{
+  const run = newGame(EXPLORE);
+  const friend = run.walkers.find(npc => npc.hero === 'aama');
+  Object.assign(run.player, {x:friend.x, y:friend.y});
+  const home = run.sites.find(site => site.friend === friend.hero);
+  const gap = distance(friend,home);
+  stepGame(run, 0, 0, tick, true);
+  assert.equal(run.companion, friend);
+  assert.equal(run.pinned, home.name);
+  stepGame(run, 0, 0, 1.6);
+  assert.ok(distance(friend,home) < gap);
+  assert.equal(run.progress, 0, 'greeting a walker does not solve a spiral');
+}
+
+{
+  const run = newGame(EXPLORE);
+  function walkTo(goal) {
+    run.pinned = goal.name;
+    for (let frame = 0; frame < 1200 && run.pinned; frame++) {
+      const to = waypoint(run);
+      stepGame(run, to.x-run.player.x, to.y-run.player.y, 1/60);
+      assert.ok(isWalkable(run.player.x, run.player.y, EXPLORE));
+    }
+    assert.ok(distance(run.player, goal) < 83, 'walk to '+goal.name);
+    stepGame(run, 0, 0, .5);
+  }
+  const interact = () => stepGame(run, 0, 0, .5, true);
+  for (const [i,site] of run.sites.entries()) {
+    walkTo(site);
+    assert.equal(lanternAction(run), 'Jhorle');
+    interact();
+    assert.equal(site.status, 'turning');
+    for (let turn = 0; turn < 3 && site.status === 'turning'; turn++) interact();
+    assert.equal(site.status, 'joined');
+    assert.equal(run.progress, i);
+    if (i % 2 === 0) {
+      chooseHero(run, site.friend);
+      assert.ok(usePower(run));
+    } else {
+      assert.equal(lanternAction(run), 'Ask friend');
+      interact();
+    }
+    assert.equal(site.status, 'done');
+    assert.equal(run.gift.hero, site.friend);
+    assert.equal(run.progress, i+1);
+  }
+  assert.equal(run.pinned, run.level.meadow.name);
+  walkTo(run.level.meadow);
+  assert.equal(lanternAction(run), 'Play song');
+  interact();
+  assert.ok(run.song > 0);
+  assert.equal(run.finished, false);
+  walkTo(run.level.start);
+  const saved = newGame(EXPLORE, 'maya', run.sites.map(site => site.friend));
+  assert.ok(saved.sites.every(site => site.status === 'done'));
+  assert.equal(saved.progress, 5);
+  assert.equal(saved.finished, false);
+  // The second layer is optional. Returning with another character changes
+  // the geometry of that place after transient power effects have expired.
+  const magic = createValleyMagic(), camera = createTerraceCamera();
+  for (const [i,site] of saved.sites.entries()) {
+    Object.assign(saved.player, {x:site.x, y:site.y+30});
+    const localPatch = () => magic(saved,camera,false).find(mesh => mesh.anchor.x === site.x);
+    const original = localPatch().count;
+    chooseHero(saved,site.friend);
+    usePower(saved);
+    assert.equal(site.remembered, false);
+    stepGame(saved,0,0,1.5);
+    chooseHero(saved,site.partner);
+    usePower(saved);
+    assert.ok(site.remembered);
+    stepGame(saved,0,0,6.1);
+    assert.equal(saved.gift,null);
+    const patch = localPatch();
+    assert.ok(patch.count > original && patch.positions.every(Number.isFinite), site.name);
+    usePower(saved);
+    assert.equal(saved.memories, i+1);
+    stepGame(saved,0,0,6.1);
+  }
+  const restored = newGame(EXPLORE,'maya',Object.keys(heroes),Object.keys(heroes));
+  assert.equal(restored.memories,5);
+  assert.equal(newGame(EXPLORE,'maya',[],Object.keys(heroes)).memories,0);
+}
+console.log('Verified interpolated movement, visible gifts, guides, spiral alignment, five memories and free exploration after the song.');

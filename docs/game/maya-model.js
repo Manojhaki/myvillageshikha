@@ -1,5 +1,6 @@
 // Maya faces +y. Her flower, braid and notebook stay on her right (screen left
 // from the front), as they do in the original Magar Maya cardboard cutout.
+import { footPose } from './gait.js';
 const TAU = Math.PI * 2;
 const lerp = (a,b,t) => a+(b-a)*t;
 const C = {
@@ -60,9 +61,12 @@ const headProfile=[
 ];
 const faceY=(x,z)=>forwardSurface(headProfile,x,z);
 
-function eyes(mesh,head,side,gaze) {
+function eyes(mesh,head,side,gaze,opening) {
   const cx=side*3.28,cz=50.65;
-  const ey=(x,z,lift=.22)=>head([x,faceY(x,z)+lift,z]);
+  const ey=(x,z,lift=.22)=>{
+    const h=cz+(z-cz)*opening;
+    return head([x,faceY(x,h)+lift,h]);
+  };
   // On a curved cheek the outer corner recedes towards the temple.
   const rim=[[-2.04,.01],[-1.52,.85],[-.63,1.43],[.47,1.51],
     [1.38,1.14],[2.08,.40],[1.76,-.40],[.98,-.98],[-.05,-1.19],[-1.23,-.79]];
@@ -80,8 +84,8 @@ function eyes(mesh,head,side,gaze) {
   eyeDisk(0,.12,.83,.93,.84,'#302822',10);
   eyeDisk(-.32,.52,.32,.35,1.10,'#fff3d4',8);
   eyeDisk(.40,-.39,.16,.16,1.05,'#f1c992',6);
-  const lash=rim.slice(0,6).map(([u,v],i)=>[cx+side*u,cz+v+u*.055,[.055,.115,.17,.17,.16,.075][i]]);
-  lash.push([cx+side*2.29,cz+.66,.025]);
+  const lash=rim.slice(0,6).map(([u,v],i)=>[cx+side*u,cz+(v+u*.055)*opening,[.055,.115,.17,.17,.16,.075][i]]);
+  lash.push([cx+side*2.29,cz+.66*opening,.025]);
   ribbon(mesh,lash,(x,z)=>faceY(x,z)+.32,'#413027',.18,head);
   const brow=[[-1.73,.08,.10],[-.94,.46,.26],[.02,.57,.31],[1.0,.44,.24],[1.87,.03,.055]]
     .map(([u,v,w])=>[cx+side*u,53.13+v,w]);
@@ -152,9 +156,13 @@ function hair(mesh,head,bob,phase,stride) {
   mesh.taper([bx+sway*.51,by+.13,bz-1.08],[bx-.18+sway*.63,by+.45,bz-2.8],.79,.16,C.hairLight,{segments:7});
 }
 
-function portrait(mesh,bob,pose,gait) {
+export function portrait(mesh,bob,pose,gait,headdress) {
   const glance=pose.sketching ? -.13 : Math.sin(pose.time*.61)*.055+gait*.032;
-  const pitch=pose.sketching ? -.19 : .065+Math.sin(pose.time*.89)*.015;
+  const gesture=pose.reduced?0:Math.sin(pose.pulse*Math.PI);
+  const pitch=pose.sketching ? -.19 : .065+Math.sin(pose.time*.89)*.021+
+    gesture*(pose.hero==='aama' ? .14:-.10)+.025*pose.stride*Math.sin(pose.phase*2);
+  const blink=(pose.time+(pose.hero==='aama'?1.4:pose.hero==='bhumi' ? .9:0))%4.37;
+  const opening=pose.reduced?1:.06+.94*Math.min(1,Math.abs(blink-3.28)/.095);
   const cp=Math.cos(pitch),sp=Math.sin(pitch),cs=Math.cos(glance),ss=Math.sin(glance);
   const head=([x,y,z])=>{
     const dy=y*cp-(z-43)*sp, dz=y*sp+(z-43)*cp;
@@ -167,8 +175,9 @@ function portrait(mesh,bob,pose,gait) {
     orb([side*7.77,.45,48.83],[1.37,1.69,2.24],C.skinLit);
     const inner=segments(8).map(a=>head([side*(8.27+.53*Math.cos(a)),1.56+.18*Math.cos(a),48.9+.96*Math.sin(a)]));
     patch(mesh,head([side*8.3,1.84,48.9]),inner,'#bc7851');
-    eyes(mesh,head,side,pose.sketching ? -.19 : .055*Math.sin(pose.time*.7));
-    const swing=gait*.21, x=side*8.11+swing;
+    eyes(mesh,head,side,pose.sketching ? -.19 : .055*Math.sin(pose.time*.7),opening);
+    if (pose.hero === 'mukunda') continue;
+    const swing=pose.stride*Math.sin(pose.phase-.45)*.36, x=side*8.11+swing;
     orb([side*8.15,1.08,47.67],[.49,.55,.54],C.goldLight,{segments:5,rings:3});
     mesh.taper(head([side*8.15,1.08,47.49]),head([x,1.13,46.5]),.18,.2,C.brass,{segments:4,caps:false});
     const gem=[[-.76,.03],[-.47,-.72],[0,-.92],[.47,-.72],[.76,.03],[.36,.56],[0,1.09],[-.36,.56]]
@@ -181,6 +190,7 @@ function portrait(mesh,bob,pose,gait) {
   const mouth=[[-2.07,46.57,.055],[-1.27,46.15,.115],[-.28,45.99,.14],[.76,46.08,.13],[1.56,46.35,.10],[2.05,46.75,.035]];
   ribbon(mesh,mouth,(x,z)=>faceY(x,z)+.12,C.lip,.12,head);
   ribbon(mesh,[[-.70,45.9,.025],[0,45.82,.08],[.71,45.94,.025]],(x,z)=>faceY(x,z)+.17,'#e6a074',.08,head);
+  if (headdress) return headdress(mesh,head,orb,pose,gait);
   hair(mesh,head,bob,pose.phase,pose.stride);
   // Five individual warm-red petals curl around a saffron center.
   const flower=[-7.79,3.98,53.14];
@@ -278,16 +288,16 @@ function clothes(mesh,pose,bob,gait) {
   ribbon(mesh,sash.map(([x,z,w])=>[x+w*.62,z-w*.32,w*.13]),(x,z)=>-front(x,z)-.58,C.gold,-.12,at);
 }
 
-function sandals(mesh,side,gait,stride) {
-  const swing=side*gait, lift=Math.max(0,-swing)*2.28;
-  const x=side*3.47, y=.64+swing*3.75, z=lift;
+function sandals(mesh,side,phase,stride) {
+  const {y:advance,lift,tilt}=footPose(phase,side,stride,'maya');
+  const x=side*3.47, y=.64+advance, z=lift;
   const ankle=[x,y-.55,1.93+z];
-  const knee=[x*.87,1.13+swing*1.8,11.1+lift*.25];
+  const knee=[x*.87,1.13+advance*.43+lift*.91,11.1+lift*.37];
   mesh.taper(ankle,knee,1.23,1.52,C.skinLit,{segments:7,caps:false});
   const foot=(hz,rx,ry,cy)=>segments(8).map(a=>[x+rx*Math.cos(a),
-    y+cy+ry*Math.sin(a),z+hz-.13*stride*Math.sin(a)*swing]);
+    y+cy+ry*Math.sin(a),z+hz+tilt*ry*Math.sin(a)]);
   mesh.rings([foot(.15,1.97,3.39,.5),foot(.89,1.94,3.43,.50)],'#6e4d36');
-  mesh.ellipsoid([x,y+.55,z+1.65],[1.78,2.96,1.13],C.skinLit,{segments:8,rings:4,tilt:-.08});
+  mesh.ellipsoid([x,y+.55,z+1.65],[1.78,2.96,1.13],C.skinLit,{segments:8,rings:4,tilt:tilt-.08});
   const bridge=t=>[x+(t-.5)*3.42,y+1.44+Math.abs(t-.5)*.23,
     z+1.37+1.48*Math.sin(t*Math.PI)];
   const sandalBand=(points,shade)=>{
@@ -335,7 +345,7 @@ function journal(mesh,open,bob) {
   for(let i=1;i<spiral.length;i++)mesh.face([spiral[i-1][0],spiral[i][0],spiral[i][1],spiral[i-1][1]],'#694c35');
 }
 
-function lantern(mesh,grip,swing,pulse) {
+export function lantern(mesh,grip,swing,pulse) {
   const tilt=swing*.097+Math.sin(pulse*Math.PI)*.04;
   const pl=(u,v,z)=>[grip[0]+u+Math.sin(tilt)*z,grip[1]+v+swing*.06*z,grip[2]+z];
   const ring=(z,rx,ry)=>segments(6).map(a=>pl(rx*Math.cos(a),ry*Math.sin(a),z));
@@ -376,15 +386,15 @@ function arms(mesh,pose,bob,gait) {
       const tip=[hand[0]-.91,hand[1]+1.15,hand[2]-2.0],top=[hand[0]+1.15,hand[1]-.70,hand[2]+2.84];
       mesh.taper(tip,betweenPoints(tip,top,.12),.03,.20,'#5e4838',{segments:5});
       mesh.taper(betweenPoints(tip,top,.12),top,.20,.22,'#c59a5b',{segments:5});
-    } else lantern(mesh,hand,-gait,pose.pulse);
+    } else lantern(mesh,hand,-Math.cos(pose.phase-.24)*pose.stride,pose.pulse);
   }
 }
 
 export function buildMaya(mesh,pose) {
   if(pose.reduced)pose={...pose,phase:0,stride:0,time:0};
-  const gait=Math.sin(pose.phase)*pose.stride;
-  const bob=pose.stride*Math.abs(Math.sin(pose.phase))*.49+Math.sin(pose.time*1.48)*.075;
-  sandals(mesh,-1,gait,pose.stride); sandals(mesh,1,gait,pose.stride);
+  const gait=Math.cos(pose.phase+.54)*pose.stride;
+  const bob=pose.stride*(.58-.83*Math.cos(2*pose.phase-1.42))+Math.sin(pose.time*1.85)*.13;
+  sandals(mesh,-1,pose.phase,pose.stride); sandals(mesh,1,pose.phase,pose.stride);
   clothes(mesh,pose,bob,gait);
   journal(mesh,pose.sketching,bob);
   arms(mesh,pose,bob,gait);

@@ -99,5 +99,27 @@ export function createTrailAudio(music) {
     });
   }
 
-  return { get enabled() { return enabled; }, start, setEnabled, effect, silence, resumeMusic };
+  function footstep(hero,step,chapter) {
+    if (!enabled || document.hidden || context?.state !== 'running') return;
+    const hoof = hero === 'pintu', stone = chapter === 3;
+    const pitch = (hoof ? 265 : stone ? 196 : 138) + (step%2)*15;
+    tone(pitch,pitch*.43,.042,.093,0,.004);
+    if (stone || hoof) tone(pitch*3,pitch*1.6,.012,.042,0,.002);
+  }
+
+  function circleSong() {
+    if(!enabled || document.hidden)return;
+    effect('madal');
+    if(context?.state!=='running')return;
+    const notes=[294,330,370,440,494];
+    // The five friends answer one another. Keep the voices instrumental.
+    [0,1,2,3,4,3,1,0,2,3,4,2,1,2,3,0].forEach((note,i)=>{
+      const offset=i*.48;
+      tone(notes[note],notes[note],.092,.78,offset,.035);
+      tone(notes[note]*2,notes[note]*2,.025,.62,offset,.046);
+      if(i%2===0)tone(161,92,.12,.28,offset,.006);
+    });
+  }
+
+  return { get enabled() { return enabled; }, start, setEnabled, effect, silence, resumeMusic, footstep, circleSong };
 }

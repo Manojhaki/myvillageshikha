@@ -2,6 +2,7 @@ import { waypoint, PULSE_DURATION } from './trail.js';
 import { createTerraceCamera } from './terrace-camera.js';
 import { createTerraceWorld } from './terrace-world.js';
 import { terraceCues } from './terrace-actors.js';
+import { createValleyMagic } from './valley-magic.js';
 import { createTrailCharacters } from './trail-characters.js';
 import { drawMeshCharacter } from './character-raster.js';
 import { createTerraceSurface } from './terrace-surface.js';
@@ -22,10 +23,10 @@ function paintSky(ctx, width, height, drift, focusY, painting, chapter) {
   if (chapter !== 1) {
     // Above Aama's terrace roofs, the distant snow range moves with a slower parallax.
     const span = Math.max(width * 1.22, height * 1.5);
-    const sw = painting.width * .67, sh = painting.height * .24;
+    const sw = painting.width * .79, sh = painting.height * .35;
     const band = sh * span / sw;
     const left = (width - span) / 2 - drift * .045;
-    ctx.drawImage(painting, painting.width * .32, 0, sw, sh, left, 0, span, band);
+    ctx.drawImage(painting, painting.width * .195, painting.height * .065, sw, sh, left, 0, span, band);
     const haze = ctx.createLinearGradient(0, 0, 0, band);
     haze.addColorStop(0, chapter === 2 ? 'rgba(255,222,166,.13)' : 'rgba(185,218,207,.11)');
     haze.addColorStop(1, horizon);
@@ -188,8 +189,24 @@ export function createTerraceScene(canvas, images, reducedMotion, chapter = 1) {
   let camera = createTerraceCamera(world.groundHeight);
   const surface = createTerraceSurface(world, canvas);
   const updateCharacters = createTrailCharacters();
+  const magic=createValleyMagic();
   let softwareMesh, playerScreen, guide, lastState, gameBefore;
   let guideTime = -1, width, height, dpr, vignette;
+  let quality=1,slowFrames=0,fastFrames=0;
+  // Preserve the HUD and projection in CSS pixels. Lower the render buffer
+  // only after sustained missed frames and recover slowly to avoid flicker.
+  function renderRatio(dt) {
+    if(dt>0 && dt<.1 && surface?.available) {
+      slowFrames=dt>1/47?slowFrames+1:Math.max(0,slowFrames-1);
+      fastFrames=dt<1/56?fastFrames+1:0;
+      if(slowFrames>24 && quality>.66) {
+        quality=Math.max(.66,quality-.17);slowFrames=fastFrames=0;
+      } else if(fastFrames>220 && quality<1) {
+        quality=Math.min(1,quality+.17);slowFrames=fastFrames=0;
+      }
+    }
+    return Math.min(window.devicePixelRatio || 1,1.5)*quality;
+  }
   function snap() {
     camera.snap(); guideTime = -1; guide = null; playerScreen = null;
   }
@@ -205,7 +222,7 @@ export function createTerraceScene(canvas, images, reducedMotion, chapter = 1) {
   function draw(game, dt = 0) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
-    const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+    const ratio = renderRatio(dt);
     if (width !== w || height !== h || ratio !== dpr) {
       width=w; height=h; dpr=ratio;
       canvas.width=Math.round(w*ratio); canvas.height=Math.round(h*ratio);
@@ -224,17 +241,26 @@ export function createTerraceScene(canvas, images, reducedMotion, chapter = 1) {
     const reveal = game.finale ? 1 : approachingBasin && !reducedMotion ? smoothstep(.68,1,game.flow.progress) : 0;
     camera.update(player,w,h,dt,reducedMotion,game.level.basinSurface,reveal);
     playerScreen=camera.project(player.x,player.y);
-    const state = chapter === 1 ? game.cubs.map(c => c.status).join('/') : game.progress;
-    if (!guide || state !== lastState || game.time >= guideTime) {
+    const state = chapter === 1 ? game.cubs.map(c => c.status).join('/') : game.level.explore ? game.pinned : game.progress;
+    if(game.level.explore && !game.pinned)guide=null;
+    else if (!guide || state !== lastState || game.time >= guideTime) {
       guide = waypoint(game); guideTime=game.time+.12; lastState=state;
     }
     const characters = updateCharacters(game,camera,dt,reducedMotion,!surface?.available);
+    characters.push(...magic(game,camera,reducedMotion));
     const emitter = characters[0].emitter;
-    const lamp = emitter && {...emitter,pulse:clamp(game.pulse/PULSE_DURATION,0,1)};
-    const jobs = terraceCues(game,camera,reducedMotion,guide,lamp);
-    const daylight = chapter === 1 ? 0 : chapter === 2 ? 1 : .65;
-    const frame = {width,height,dpr,lamp,player,characters,chapter,daylight};
-    paintSky(ctx,w,h,player.x-750,player.y,chapter === 1 ? images.skyline : images.hillside,chapter);
+    const warmth=game.gift?.hero==='aama' ? .67:0;
+    const lamp = emitter && {...emitter,pulse:Math.max(warmth,clamp(game.pulse/PULSE_DURATION,0,1))};
+    const jobs = terraceCues(game,camera,reducedMotion,guide,lamp,world.chimneys);
+    const forest=game.level.explore ? smoothstep(340,710,player.y) : 0;
+    const daylight = game.level.explore ? .11+.88*forest : chapter === 1 ? 0 : chapter === 2 || chapter===4 ? 1 : chapter===5 ? .04 : .65;
+    const frame = {width,height,dpr,lamp,player,characters,chapter,daylight,wind:reducedMotion ? -1 : game.time};
+    if(game.level.explore && forest<1) {
+      paintSky(ctx,w,h,player.x-750,player.y,images.skyline,1);
+      ctx.globalAlpha=forest;
+    }
+    paintSky(ctx,w,h,player.x-750,player.y,chapter === 1 || chapter===5 ? images.skyline : images.hillside,chapter===5 ? 1 : chapter);
+    ctx.globalAlpha=1;
     if (!surface?.draw(ctx,camera,jobs,frame)) {
       softwareMesh ??= prepareFaces(world,camera.groundHeight);
       drawSoftware(ctx,softwareMesh,camera,jobs,frame);

@@ -14,8 +14,8 @@ export const color = (hex, delta) => {
 };
 export const pick = (palette, seed) => palette[Math.floor(noise(seed) * palette.length)];
 
-export function face(faces, points, color, layer = 0) {
-  faces.push({ points, color, layer });
+export function face(faces, points, color, layer = 0, sway = null) {
+  faces.push({ points, color, layer, sway });
 }
 
 export function disk(ground, x, y, rx, ry, shade, layer, seed = 0, rough = .07) {

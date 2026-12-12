@@ -10,7 +10,7 @@ function limitMove(x, y) {
   return { x: x / length, y: y / length };
 }
 
-export function bindControls({ surface, stick, knob, pulseButton, isPlaying, onPulse, onPause, onMap, onSound, getPlayerScreen, getMouseMove }) {
+export function bindControls({ surface, stick, knob, pulseButton, powerButton, onPower, isPlaying, onPulse, onPause, onMap, onSound, getPlayerScreen, getMouseMove }) {
   const keys = new Set();
   let stickId = null;
   let stickMove = { x: 0, y: 0 };
@@ -85,7 +85,10 @@ export function bindControls({ surface, stick, knob, pulseButton, isPlaying, onP
       keys.add(key);
       return;
     }
-    if (key === 'Space') {
+    if(key==='KeyE' && isPlaying()) {
+      event.preventDefault();
+      if(!event.repeat)onPower();
+    } else if (key === 'Space') {
       if (!isPlaying() || event.target.closest?.('button, a[href], [role="button"]')) return;
       event.preventDefault();
       if (!event.repeat) onPulse();
@@ -134,15 +137,17 @@ export function bindControls({ surface, stick, knob, pulseButton, isPlaying, onP
 
   // A second thumb can pulse while the first holds the stick. Native button
   // clicks still support keyboard and assistive technology activation.
-  pulseButton.addEventListener('pointerdown', event => {
-    if (!isPlaying() || event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onPulse();
-  });
-  pulseButton.addEventListener('click', event => {
-    if (event.detail === 0 && isPlaying()) onPulse();
-  });
+  for(const [button,activate] of [[pulseButton,onPulse],[powerButton,onPower]]) {
+    button.addEventListener('pointerdown', event => {
+      if (!isPlaying() || event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      activate();
+    });
+    button.addEventListener('click', event => {
+      if (event.detail === 0 && isPlaying()) activate();
+    });
+  }
 
   function pauseOnLeave() {
     reset();

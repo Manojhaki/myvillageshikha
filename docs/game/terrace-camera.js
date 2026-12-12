@@ -9,7 +9,7 @@ export function groundHeight(x, y) {
   return 14 + northernBench + cedarRise + rolling;
 }
 
-const pitch = 36 * Math.PI / 180;
+const pitch = 31 * Math.PI / 180;
 const sinPitch = Math.sin(pitch);
 const cosPitch = Math.cos(pitch);
 const halfFieldOfView = 31 * Math.PI / 180;
@@ -37,14 +37,15 @@ export function createTerraceCamera(surfaceHeight = groundHeight) {
       shotX = (west + east) / 2;
       shotWidth = east - west;
     }
-    focusX += (player.x + (shotX-player.x)*reveal - focusX) * follow;
-    focusY += (player.y + dy * reveal * .55 - focusY) * follow;
+    const lead = reducedMotion || !tracking || basin&&reveal>0 ? 0 : .117;
+    focusX += (player.x + (player.vx??0)*lead + (shotX-player.x)*reveal - focusX) * follow;
+    focusY += (player.y + (player.vy??0)*lead + dy * reveal * .55 - focusY) * follow;
     tracking = true;
 
     centerX = width * .5;
     centerY = height * .56;
     focalLength = height / (2 * Math.tan(halfFieldOfView));
-    const framing = Math.min(1.95, Math.max(1.25, 1.39 + (width - 390) * .00063));
+    const framing = Math.min(2.28, Math.max(1.54, 1.74 + (width - 390) * .00073));
     const landscapeFit = Math.min(1, Math.max(.62, height / 540));
     const playerScale = framing * landscapeFit;
     const basinScale = Math.min(playerScale, width * .88 / shotWidth, height / (Math.abs(dy) + 190));

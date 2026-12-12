@@ -30,12 +30,24 @@ layout(location=0) in vec3 aPosition;
 layout(location=1) in vec3 aColor;
 layout(location=2) in float aLayer;
 layout(location=3) in vec3 aNormal;
+layout(location=4) in float aSway;
+uniform float uWind;
+uniform vec3 uFeet;
 ${cameraUniforms}
 out vec3 vPosition, vColor, vNormal;
 out float vDepth;
 flat out float vLayer;
 void main() {
-  vec3 eye = aPosition - uEye;
+  vec3 pos = aPosition;
+  if (aSway>0. && uWind>=0.) {
+    // Fix the roots to the terrain, and bend stems away from each footfall.
+    vec2 delta = pos.xy-uFeet.xy;
+    float gust = sin(uWind*1.91+dot(pos.xy,vec2(.028,.017)));
+    float brush = 1.-smoothstep(5.,25.,length(delta));
+    pos.xy += aSway*(vec2(1.47,.43)*gust+delta*.39*brush);
+    pos.z -= aSway*(abs(gust)*.37+brush*2.1);
+  }
+  vec3 eye = pos - uEye;
   float d = -dot(uPitch.yx, eye.yz);
   float down = dot(vec2(uPitch.x,-uPitch.y), eye.yz);
   vec2 center = vec2(2.0*uCenter.x/uViewport.x-1.0, 1.0-2.0*uCenter.y/uViewport.y);
@@ -47,13 +59,14 @@ void main() {
     - (2.0*farPlane*nearPlane)/(farPlane-nearPlane);
   if (aLayer > 0.0 && d > nearPlane+bias) z = (windowDepth(d-bias)*2.0-1.0)*d;
   gl_Position = vec4(clip,z,d);
-  vPosition = aPosition; vColor = aColor; vNormal = aNormal; vDepth = d; vLayer = aLayer;
+  vPosition = pos; vColor = aColor; vNormal = aNormal; vDepth = d; vLayer = aLayer;
 }`;
 
 const surfaceFragment = `#version 300 es
 precision highp float;
 uniform vec3 uEye;
 uniform vec4 uLamp;
+uniform vec3 uFeet;
 uniform float uFocusDepth;
 uniform float uDaylight;
 uniform highp sampler2DShadow uSun;
@@ -111,6 +124,21 @@ void main() {
     skyFill += bounce * vec3(.195,.15,.108);
   } else material = pigment(vPosition,n);
   vec3 color = material * (skyFill + direct*vec3(.49,.36,.205));
+  // Rim bounce and soft contact under the feet tie the characters to the
+  // same uneven ground as the shadow maps, including on narrow stone steps.
+  if (character) {
+    float rim = 1.0 - max(0.0,dot(n,normalize(uEye-vPosition)));
+    color += vec3(.23,.16,.084) * rim*rim * smoothstep(-.2,.7,n.z+.25);
+  } else if (vLayer>=0.0) {
+    float contact = length((vPosition.xy-uFeet.xy)/vec2(13.,9.));
+    color *= .56+.44*smoothstep(.0,1.1,contact);
+  } else if (vDepth < uFocusDepth - 14.) {
+    // Open a sightline through foreground foliage when the path turns
+    // behind a branch. The standing figure should stay visible from above.
+    vec3 aim = normalize(uFeet+vec3(0.,0.,30.)-uEye);
+    float gap = length(cross(vPosition-uEye,aim))*uFocusDepth/max(vDepth,1.);
+    if (gap < 37.) discard;
+  }
   vec3 light = uLamp.xyz-vPosition;
   float distanceToLamp = length(light);
   float radius = mix(97.0,221.0,uLamp.w);
@@ -119,8 +147,15 @@ void main() {
   color *= mix(vec3(.84,.89,.97),vec3(1.0),falloff);
   vec3 torchResponse = character ? vec3(.30,.17,.065) * (.45+material*.55) : vec3(.58,.31,.085);
   color += torchResponse * falloff*falloff*grazing*(1.0+uLamp.w*.68);
-  float haze = smoothstep(145.0,1130.0,vDepth-uFocusDepth);
-  color = mix(color,vec3(.36,.46,.49)+uDaylight*vec3(.18,.12,.04),.53*haze);
+  if (!character) {
+    float value=dot(color,vec3(.28,.59,.13));
+    color=mix(vec3(value),color,1.15);
+    // Broken pools of light between the canopies.
+    float sun = texture(uPigment,vPosition.xy/510.0).r;
+    color *= mix(vec3(.82,.90,.98),vec3(1.09,1.045,.99),smoothstep(.27,.68,sun));
+  }
+  float haze = smoothstep(75.0,875.0,vDepth-uFocusDepth);
+  color = mix(color,vec3(.36,.46,.49)+uDaylight*vec3(.18,.12,.04),.68*haze);
   // Only the outskirts of the mesh dissolve into the illustrated mountains.
   // The play space is opaque; the colour target carries premultiplied alpha.
   float coverage = smoothstep(-195.0,55.0,vPosition.y)
@@ -188,15 +223,16 @@ function program(gl, vertex, fragment) {
   return { handle, uniforms };
 }
 
-function vertexArray(gl, sizes) {
+function vertexArray(gl, sizes, locations) {
   const vao = gl.createVertexArray(), buffer = gl.createBuffer();
   gl.bindVertexArray(vao);
   gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
   const stride = sizes.reduce((sum, n) => sum+n,0)*4;
   let offset = 0;
   sizes.forEach((n,i) => {
-    gl.enableVertexAttribArray(i);
-    gl.vertexAttribPointer(i,n,gl.FLOAT,false,stride,offset);
+    const attribute = locations?.[i] ?? i;
+    gl.enableVertexAttribArray(attribute);
+    gl.vertexAttribPointer(attribute,n,gl.FLOAT,false,stride,offset);
     offset += n*4;
   });
   return { vao, buffer };
@@ -213,11 +249,11 @@ function texture(gl, filter) {
 }
 
 function geometry(gl, world) {
-  const mesh = vertexArray(gl,[3,3,1]);
+  const mesh = vertexArray(gl,[3,3,1,1],[0,1,2,4]);
   const data = [];
   const low = [Infinity,Infinity,Infinity], high = [-Infinity,-Infinity,-Infinity];
   function append(faces, props = false) {
-    for (const { points, color, layer = 0 } of faces) {
+    for (const { points, color, layer = 0, sway } of faces) {
       const rgb = parseInt(color.slice(1),16);
       for (const [x,y,z] of points) {
         const shadow = [x+.41*z,y+.24*z,z];
@@ -228,11 +264,11 @@ function geometry(gl, world) {
       }
       for (let j = 2; j < points.length; j++) {
         for (const i of [0,j-1,j]) {
-          data.push(...points[i],(rgb>>16)/255,((rgb>>8)&255)/255,(rgb&255)/255,props ? -1 : layer);
+          data.push(...points[i],(rgb>>16)/255,((rgb>>8)&255)/255,(rgb&255)/255,props ? -1 : layer,sway?.[i] ?? 0);
         }
       }
     }
-    return data.length/7;
+    return data.length/8;
   }
   const floor = append(world.ground.filter(f => !f.layer));
   const markings = append(world.ground.filter(f => f.layer).sort((a,b) => a.layer-b.layer));
@@ -550,6 +586,8 @@ function initialize(gl, world, document) {
     gl.uniform3f(u.uEye,view.eyeX,view.eyeY,view.eyeHeight);
     if (lamp) gl.uniform4f(u.uLamp,lamp.x,lamp.y,lamp.z,lamp.pulse);
     else gl.uniform4f(u.uLamp,0,0,0,-1);
+    gl.uniform1f(u.uWind,frame.wind);
+    gl.uniform3f(u.uFeet,player.x,player.y,camera.groundHeight(player.x,player.y));
     gl.uniform1f(u.uFocusDepth,camera.project(player.x,player.y).depth);
     gl.uniform1f(u.uDaylight,frame.daylight);
     gl.bindVertexArray(set.vao);
